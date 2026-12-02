@@ -176,7 +176,10 @@ def _call_list_pending():
 
 def _pending_count() -> int:
     try:
+        _reviewer()
         return len(_call_list_pending())
+    except PermissionError:
+        return 0
     except Exception:
         log.exception("pending count failed")
         return 0
@@ -216,32 +219,44 @@ def _get_card(thread_id: str) -> dict:
     return {}
 
 
-def _apply_review(job: dict):
-    _list, apply_review, _card = _review_api()
-    action = job.get("review_action") or ""
-    thread_id = job.get("thread_id") or ""
-    if apply_review is not None:
-        kwargs = {}
-        if action == "edit":
-            kwargs["verdict"] = job.get("verdict")
-            kwargs["correction"] = job.get("correction")
-            if job.get("note"):
-                kwargs["note"] = job.get("note")
-        return apply_review(thread_id, action, **kwargs)
-    # The old review() only resumes through the graph. The payload keys
-    # are the ones that function already reads: action, verdict,
-    # correction, note.
-    from misinfo_agent.graph import run_pipeline
+def _reviewer() -> str:
+    from misinfo_agent.review_access import reviewer_identity
+    try:
+        settings = st.secrets.get("review", {})
+        allowed = list(settings.get("allowed_subjects", []))
+    except (FileNotFoundError, KeyError):
+        allowed = []
+    return reviewer_identity(st.user.to_dict(), allowed)
 
-    resume = {"action": action}
-    if action == "edit":
-        if job.get("verdict") is not None:
-            resume["verdict"] = job.get("verdict")
-        if job.get("correction") is not None:
-            resume["correction"] = job.get("correction")
-        if job.get("note"):
-            resume["note"] = job.get("note")
-    return run_pipeline(resume=resume, thread_id=thread_id)
+
+def _require_reviewer() -> str | None:
+    try:
+        return _reviewer()
+    except PermissionError as exc:
+        st.info(str(exc))
+        try:
+            configured = bool(st.secrets.get("auth", {}))
+        except (FileNotFoundError, KeyError):
+            configured = False
+        if configured:
+            if st.user.to_dict().get("is_logged_in"):
+                if st.button("Sign out"):
+                    st.logout()
+            elif st.button("Sign in to review", type="primary"):
+                st.login()
+        else:
+            st.caption("The administrator must configure OIDC sign-in and the reviewer allowlist before this desk can be used.")
+        return None
+
+
+def _apply_review(job: dict):
+    # Recheck the current provider identity when executing, never trust a job's actor.
+    actor = _reviewer()
+    from misinfo_agent.review import apply_review
+    return apply_review(job.get("thread_id") or "", job.get("review_action") or "",
+                        verdict=job.get("verdict"), correction=job.get("correction"), note=job.get("note"),
+                        reviewer_id=actor, expected_revision=job.get("expected_revision") or "",
+                        evidence_ids=job.get("evidence_ids") or [], override=bool(job.get("override")))
 
 
 def _search_used() -> int:
@@ -406,7 +421,11 @@ def _run_job() -> None:
     except Exception as exc:
         log.exception("check failed")
         print(f"APP_ERROR {type(exc).__name__}: {exc}", flush=True)
-        st.session_state.error = friendly(exc)
+        from misinfo_agent.review_store import ReviewValidationError
+        st.session_state.error = (
+            str(exc) if job.get("action") == "review" and isinstance(exc, (ReviewValidationError, PermissionError))
+            else friendly(exc)
+        )
         st.session_state.error_page = job.get("page") or "check"
     finally:
         _clear_flags()
@@ -561,6 +580,8 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
     seen = components.seen_html(model)
     if seen:
         st.markdown(seen, unsafe_allow_html=True)
+    if (model.get("report_card") or {}).get("human_edited"):
+        st.caption("The explanation is the original automated analysis. The revised correction records the reviewer’s conclusion.")
     explanation = components.explanation_html(model.get("explanation", ""), ids, href_for)
     if explanation:
         st.markdown(components.eyebrow("Explanation"), unsafe_allow_html=True)
@@ -637,6 +658,12 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
             st.caption("Provisional. A reviewer has not accepted this wording yet.")
         # st.code has a copy button. The text is not interpreted as HTML.
         st.code(correction, language=None)
+    from app.review_desk import downloads, sufficiency
+    st.caption("Heuristic confidence score; not a calibrated probability of truth.")
+    with st.expander("Evidence sufficiency & report"):
+        report_card = model.get("report_card") or model
+        sufficiency(report_card)
+        downloads(report_card, key="check_report")
     queries = model.get("queries") or []
     with st.expander("Queries & cost"):
         if queries:
@@ -920,84 +947,41 @@ def _evidence_count(row: dict) -> int | None:
 
 
 def _page_review() -> None:
-    st.markdown(components.eyebrow("Review queue"), unsafe_allow_html=True)
-    st.markdown(components.wordmark_html(huge=False), unsafe_allow_html=True)
-    st.caption("Paused runs, High priority first. Approving, editing, or rejecting resumes that run.")
-    toast = st.session_state.pop("review_toast", None)
-    if toast == "approve":
-        st.toast("Approved")
-    elif toast == "reject":
-        st.toast("Rejected")
-    elif toast == "edit":
-        st.toast("Edit saved")
-    elif toast:
-        st.toast("Review saved")
+    from app.review_desk import case_workspace
+    st.markdown(components.eyebrow("Human review"), unsafe_allow_html=True)
+    st.title("Evidence first. Decision second.")
+    st.caption("Inspect the claim, resolve the gaps, and leave a decision others can trace.")
+    actor = _require_reviewer()
+    if not actor:
+        return
     _show_error("review")
     outcome = st.session_state.get("review_result")
-    if isinstance(outcome, dict) and outcome.get("status") == "done":
-        st.success("Review saved. The card below is the finished run.")
-        model = components.view_model(outcome.get("state") or {}, outcome.get("result") or outcome)
-        _render_card(model, fixture="", highlight="")
-        st.divider()
+    if isinstance(outcome, dict) and outcome:
+        st.success("Review recorded.")
+        if outcome.get("persistence_warning"):
+            st.warning(outcome["persistence_warning"])
+        if st.button("Close recorded review"):
+            st.session_state.review_result = None
+            st.rerun()
+        case_workspace(outcome, str(outcome.get("run_id") or "saved"), reviewer_id=actor, submit=_start_job)
+        return
     try:
         rows = _call_list_pending()
-    except Exception as exc:
+    except Exception:
         log.exception("review queue failed")
-        print(f"APP_ERROR {type(exc).__name__}: {exc}", flush=True)
-        st.error(friendly(exc))
+        st.error("The queue could not be loaded. Please try again.")
         return
     if not rows:
-        st.write("Nothing is waiting for review.")
+        st.info("All caught up. No cases are waiting for review.")
         return
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        thread_id = str(row.get("thread_id") or "")
-        count = _evidence_count(row)
-        st.markdown(components.queue_summary_html(row, count), unsafe_allow_html=True)
-        approve, edit, reject = st.columns(3)
-        with approve:
-            if st.button("Approve", key=f"approve_{thread_id}", type="primary"):
-                _start_job({
-                    "page": "review",
-                    "action": "review",
-                    "review_action": "approve",
-                    "thread_id": thread_id,
-                })
-        with reject:
-            if st.button("Reject", key=f"reject_{thread_id}"):
-                _start_job({
-                    "page": "review",
-                    "action": "review",
-                    "review_action": "reject",
-                    "thread_id": thread_id,
-                })
-        with edit:
-            st.write("")
-        with st.expander("Edit"):
-            verdict_key = f"verdict_{thread_id}"
-            correction_key = f"correction_{thread_id}"
-            note_key = f"note_{thread_id}"
-            current = str(row.get("provisional_verdict") or row.get("verdict") or "")
-            if verdict_key not in st.session_state:
-                st.session_state[verdict_key] = current if current in _VERDICTS else "False"
-            if correction_key not in st.session_state:
-                st.session_state[correction_key] = str(row.get("correction_message") or row.get("correction") or "")
-            if note_key not in st.session_state:
-                st.session_state[note_key] = ""
-            verdict = st.selectbox("Verdict", list(_VERDICTS), key=verdict_key)
-            correction = st.text_area("Correction", key=correction_key, height=100)
-            note = st.text_input("Note for the audit row (optional)", key=note_key)
-            if st.button("Save edit", key=f"save_{thread_id}"):
-                _start_job({
-                    "page": "review",
-                    "action": "review",
-                    "review_action": "edit",
-                    "thread_id": thread_id,
-                    "verdict": verdict,
-                    "correction": correction,
-                    "note": note,
-                })
+    by_id = {str(row["thread_id"]): row for row in rows}
+    thread_id = st.selectbox("Choose a case", list(by_id),
+                            format_func=lambda ident: f"{by_id[ident].get('priority') or 'Normal'} · {by_id[ident].get('claim') or ident}")
+    card = _get_card(thread_id)
+    if not card or not card.get("review_revision"):
+        st.error("This case could not be loaded safely. Reload before reviewing.")
+        return
+    case_workspace(card, thread_id, reviewer_id=actor, submit=_start_job)
 
 
 def _history_rows() -> list[dict]:
@@ -1040,6 +1024,8 @@ def _priority_by_run() -> dict:
 
 
 def _page_history() -> None:
+    if not _require_reviewer():
+        return
     st.markdown(components.eyebrow("History"), unsafe_allow_html=True)
     st.markdown(components.wordmark_html(huge=False), unsafe_allow_html=True)
     st.caption("Finished runs, newest first.")
