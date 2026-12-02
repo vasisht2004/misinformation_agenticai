@@ -68,6 +68,8 @@ Official setup references:
 | Reject | Set Unverifiable; clear the previous factual correction; record a neutral do-not-forward message; close the queue. |
 | Request evidence | Record the exact gap, retain provisional status and keep the case in the queue. A researcher must collect the requested material and run a fresh check if the evidence changes. |
 
+To revisit a closed case, sign in as an authorized reviewer, open History, and select its row. Below the result card, Review history lists the recorded decisions with the latest first, including each reviewer’s rationale, inspected source IDs, and any override.
+
 For an evidence request, the reviewer may later close the original case with a rejection or approve after appropriate research, but cannot attach new evidence through this desk. A fresh run creates a new case; mention the earlier run ID in the rationale to maintain continuity. Do not modify checkpoints by hand to add evidence.
 
 ## Python integration
