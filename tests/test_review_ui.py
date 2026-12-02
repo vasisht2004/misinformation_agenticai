@@ -67,3 +67,40 @@ def test_real_review_page_fails_closed_without_secrets():
     assert not at.exception
     assert any("Sign in" in item.value for item in at.info)
     assert len(at.text_area) == 0
+
+
+def test_history_reopens_a_saved_decision_without_a_review_form(monkeypatch):
+    from types import SimpleNamespace
+    from app import streamlit_app as app
+
+    run_id = "closed-bridge-case"
+    rationale = "Checked the dated opening notice against the archive."
+    event = {"reviewer": "fixture|reviewer", "action": "edit", "note": rationale,
+             "previous_verdict": "True", "verdict": "False", "override": True,
+             "inspected_evidence_ids": ["E2"]}
+    card = {"run_id": run_id, "claim": "Bridge opening date", "verdict": "False",
+            "review_status": "edited", "review_history": [event]}
+    monkeypatch.setattr(app, "_reviewer", lambda: "fixture|reviewer")
+    monkeypatch.setattr(app, "_history_rows", lambda: [card])
+    monkeypatch.setattr(app, "_get_card", {run_id: card}.__getitem__)
+    # AppTest does not yet expose dataframe row selection.
+    monkeypatch.setattr(app.st, "dataframe",
+                        lambda *a, **kw: SimpleNamespace(selection=SimpleNamespace(rows=[0])))
+    at = AppTest.from_string("from app.streamlit_app import _page_history\n_page_history()").run()
+    assert not at.exception
+    assert any(t.value == rationale for t in at.text)
+    assert any("Inspected sources: E2" in t.value for t in at.caption)
+    assert any("Reviewer override recorded" in t.value for t in at.warning)
+    assert not at.text_area
+
+
+def test_history_requires_sign_in_before_loading_cases(monkeypatch):
+    from app import streamlit_app as app
+
+    def unexpected_read():
+        pytest.fail("History queried case data before authorizing the viewer")
+
+    monkeypatch.setattr(app, "_history_rows", unexpected_read)
+    at = AppTest.from_string("from app.streamlit_app import _page_history\n_page_history()").run()
+    assert not at.exception
+    assert any("Sign in" in t.value for t in at.info)
