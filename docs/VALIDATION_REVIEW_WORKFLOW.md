@@ -6,14 +6,14 @@ Validated on 2 December 2026 against upstream commit `9ce256341c63ca321b34af0666
 
 | Check | Observed result |
 |---|---|
-| Targeted contribution / integration / Streamlit suite | 108 passed |
-| Full suite, modified branch | 18 failed, 439 passed, 3 deselected, 4 errors in 11.81s |
-| Full suite, untouched upstream in a separate worktree | 18 failed, 402 passed, 3 deselected, 4 errors in 13.00s |
+| Targeted contribution / integration / Streamlit suite | 112 passed |
+| Full suite, modified branch | 443 passed, 18 failed, 4 errors, 3 deselected |
+| Full suite, untouched upstream in a separate worktree | 402 passed, 18 failed, 4 errors, 3 deselected |
 | New failing test IDs compared with upstream | None |
 | Python compilation | Passed for `misinfo_agent` and `app` |
 | Whitespace / patch check | `git diff --check` passed |
-| Browser visual inspection | Not completed; browser connection did not become usable |
-| GitHub Actions run | Workflow added; not run remotely because the branch is not pushed |
+| Browser visual inspection | Target deployment desktop/mobile check pending |
+| GitHub Actions run | [Push and pull request checks passed on the tested code](https://github.com/vasisht2004/misinformation_agenticai/pull/16/checks) |
 | Live inference / corpus accuracy / real OIDC callback | Not performed |
 
 The full suite is **not green**. Matching the baseline failure set demonstrates no additional observed failures in this environment; it is not a production-readiness or accuracy claim.
@@ -75,6 +75,8 @@ FAILED tests/test_prior_match.py::test_sri_lanka_versus_india_blocks_exact
 FAILED tests/test_rsp_tiers.py::test_rsp_and_curated_tiers
 ```
 
-## Initial handoff status
+## Project handoff
 
-At initial validation, no upstream branch, PR or live deployment had been created because the connected GitHub account had only read access. Write access was subsequently granted; this contribution is being published as a feature branch and PR. No live deployment is included. The handoff package includes a patch against the base commit and full tracked source; it contains no data directory, credentials or virtual environment. An authorized maintainer can apply the patch and open the feature PR. Test OIDC login, desktop/mobile visuals, provider behavior and backup recovery in the destination environment before release.
+[Team PR #16](https://github.com/vasisht2004/misinformation_agenticai/pull/16) contains the implementation and regression tests. The final export checks cover private reviewer notes and distinguish zero confidence from a missing value. [The personal CCS repository](https://github.com/vishnusrivardhangollakaram-boop/2511202_CCS_IIMB) hosts the separate demonstration.
+
+Before a production release, verify the target OIDC callback, desktop and mobile layouts, live provider behavior on the approved corpus, and backup restoration.
