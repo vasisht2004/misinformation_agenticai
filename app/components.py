@@ -553,6 +553,8 @@ def view_model(state: dict | None = None, result: dict | None = None) -> dict:
     if not isinstance(caveats, (list, tuple)):
         caveats = []
     return {
+        "report_card": {**result, "claim": _pick(result, state, "claim", "") or "",
+                        "evidence": evidence},
         "claim": _pick(result, state, "claim", "") or "",
         "verdict": verdict,
         "confidence": _pick(result, state, "confidence", None),
