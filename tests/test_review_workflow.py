@@ -179,6 +179,23 @@ def test_report_excludes_private_fields_and_disables_pending_alert(case):
     assert "PROVISIONAL" in report_markdown(card)
 
 
+def test_evidence_request_note_stays_in_private_case(case):
+    note = "Contact the archive using the reviewer's private reference CC-127."
+    case.decide("more_evidence", note=note, evidence_ids=[])
+    saved = case.card()
+    assert saved["review_history"][-1]["note"] == note
+    report = public_report(saved)
+    assert report["review_status"] == "evidence_requested"
+    assert report["sufficiency"]["reasons"] == case.state["gate_reasons"]
+    assert note not in json.dumps(report)
+    assert note not in report_markdown(saved)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0, "0"), (0.0, "0.0"), (None, "Not recorded")])
+def test_markdown_confidence_distinguishes_zero_from_missing(value, expected):
+    assert f"**Confidence:** {expected}." in report_markdown({"confidence": value})
+
+
 def test_hostile_text_and_urls_are_inert_in_export(case):
     card = case.card()
     card["claim"] = '<script>alert(1)</script> [click](javascript:alert(1))'
