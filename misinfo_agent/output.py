@@ -8,6 +8,8 @@ real sink exists; the card is the product.
 
 from __future__ import annotations
 
+from misinfo_agent.reporting import CONFIDENCE_NOTE, sufficiency_report, safe_url
+
 
 def render(state: dict) -> dict:
     """Build state['result']. Do not re-decide the verdict.
@@ -51,7 +53,7 @@ def _card(state: dict, report: dict | None = None) -> dict:
         seen = {
             "site": best.get("site") or "",
             "date": best.get("date") or "",
-            "link": best.get("url") or "",
+            "link": safe_url(best.get("url")),
             "claim": best.get("primary_claim") or "",
             "cosine": best.get("dense_cos"),
             # Box 6's label. "exact" is this claim again. "similar" is a
@@ -78,6 +80,10 @@ def _card(state: dict, report: dict | None = None) -> dict:
             + "."
         )
     return {
+        "claim": state.get("claim") or "",
+        "confidence_note": CONFIDENCE_NOTE,
+        "sufficiency": sufficiency_report(state),
+        "human": dict(state.get("human") or {}),
         "verdict": state.get("verdict"),
         "confidence": state.get("confidence"),
         "explanation": explanation,
@@ -271,9 +277,12 @@ def _evidence(state: dict) -> list[dict]:
             "tier": _tier(row.get("tier")),
             "stance": row.get("stance") or "",
             "date": row.get("published_date") or row.get("date") or "",
-            "link": row.get("url") or "",
+            "link": safe_url(row.get("url")),
             "quote": " ".join(str(row.get("display_quote") or row.get("quote") or "").split()),
             "atomic_id": str(row.get("atomic_id") or "A1"),
+            "group_id": str(row.get("group_id") or row.get("group") or row.get("id") or ""),
+            "date_source": row.get("date_source") or "",
+            "core_match": row.get("core_match"),
         })
     return rows
 
@@ -358,7 +367,7 @@ def _citations(state: dict) -> list[dict]:
                 "site": best.get("site") or "",
                 "tier": None,
                 "date": best.get("date") or "",
-                "link": best.get("url") or "",
+                "link": safe_url(best.get("url")),
             })
             continue
         row = by_id.get(ident)
@@ -369,6 +378,6 @@ def _citations(state: dict) -> list[dict]:
             "site": row.get("netloc") or "",
             "tier": row.get("tier"),
             "date": row.get("published_date") or row.get("date") or "",
-            "link": row.get("url") or "",
+            "link": safe_url(row.get("url")),
         })
     return cited
