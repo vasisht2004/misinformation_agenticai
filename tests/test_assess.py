@@ -610,7 +610,7 @@ def test_a_refuted_claim_keeps_its_kind_and_its_correction():
     out = assess(state)
     assert out["verdict"] == "False"
     assert out["true_version"] == "The cure does not work [E1]."
-    assert out["correction_message"] == "This cure does not work. Do not forward it."
+    assert out["correction_message"] == "The cure does not work."
     assert out["what_we_found"] == ""
     assert out["atomic_results"][0]["refute_kind"] == "entirely_false"
 
