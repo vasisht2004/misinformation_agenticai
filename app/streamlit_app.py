@@ -1081,6 +1081,10 @@ def _page_history() -> None:
     st.markdown(components.eyebrow("Card"), unsafe_allow_html=True)
     model = components.view_model(card, card.get("result") if isinstance(card.get("result"), dict) else card)
     _render_card(model, fixture="", highlight="")
+    if card.get("review_history"):
+        from app.review_desk import review_history
+
+        review_history(card)
 
 
 def _confidence_text(value) -> str:
