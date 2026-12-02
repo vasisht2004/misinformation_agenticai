@@ -61,6 +61,11 @@ def public_report(card: dict) -> dict:
             "what_we_found", "correction_message", "provisional", "needs_human", "review_status",
             "review_reason", "alert_pending_approval", "human_edited", "caveats", "sufficiency", "parts", "search_status")
     report = {key: card.get(key) for key in keys}
+    # Evidence requests copy the reviewer's private task into review_reason.
+    # Older saved cards have that same shape. Keep the public status and
+    # machine-generated gate reasons, but never export the task itself.
+    if card.get("review_status") == "evidence_requested" or card.get("human_action") == "more_evidence":
+        report["review_reason"] = ""
     report.update(schema_version="1.0", confidence_note=CONFIDENCE_NOTE,
                   alert_export_allowed=alert_allowed(card), delivery_status="not_sent")
     report["evidence"] = []
@@ -84,7 +89,7 @@ def report_json(card: dict) -> str:
 
 def _text(value: object) -> str:
     # Exports are opened in Markdown renderers: source text is never active HTML.
-    text = html.escape(str(value or ""), quote=False)
+    text = html.escape("" if value is None else str(value), quote=False)
     return re.sub(r"([\\`*_{}\[\]()#+!|>])", r"\\\1", text)
 
 
@@ -95,7 +100,7 @@ def report_markdown(card: dict) -> str:
         status = "PROVISIONAL — " + status
     lines = ["# Evidence review report", "", f"**Status:** {_text(status)}", "",
              f"**Claim:** {_text(r.get('claim'))}", "", f"**Verdict:** {_text(r.get('verdict') or 'Undecided')}", "",
-             f"**Confidence:** {_text(r.get('confidence'))}. {CONFIDENCE_NOTE}", "",
+             f"**Confidence:** {_text(r['confidence']) if r['confidence'] is not None else 'Not recorded'}. {CONFIDENCE_NOTE}", "",
              "## Original automated evidence analysis" if r.get("human_edited") else "## Evidence analysis", "",
              _text(r.get("explanation")), "", "## Evidence sufficiency", ""]
     gate = r.get("sufficiency") or {}
