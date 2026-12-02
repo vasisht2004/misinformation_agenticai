@@ -6,6 +6,6 @@ Reviews require an actor, rationale, inspected sources and a current case revisi
 
 The shared state, gate policy, provider gateway and root dependency pins are unchanged. Internal `apply_review` callers must adopt the stricter arguments. The optional legacy blocking terminal flow retains its previous behavior. Authlib is added through the review/app requirements includes; OIDC and an issuer/subject allowlist must be configured before using the shared desk.
 
-Validation: 108 targeted offline tests pass, including Streamlit widget tests, concurrent reviewers, stale forms, invalid sources, expired identities, export safety and projection recovery. See `docs/VALIDATION_REVIEW_WORKFLOW.md` for the full-suite comparison and existing failures. Live provider inference, deployment login and browser visual inspection remain release checks.
+Validation: The targeted offline tests pass, including Streamlit widget tests, concurrent reviewers, stale forms, invalid sources, expired identities, export safety and projection recovery. See [the validation record](VALIDATION_REVIEW_WORKFLOW.md) for current counts and the full-suite comparison. Live provider inference, deployment login and browser visual inspection remain release checks.
 
 Design references: Student360, TaleTwinkle, CCS IIMB and the other four accessible personal repositories; documented with pinned commits in `docs/DESIGN_REFERENCES.md`.
