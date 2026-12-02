@@ -6,8 +6,8 @@ Validated on 2 December 2026 against upstream commit `9ce256341c63ca321b34af0666
 
 | Check | Observed result |
 |---|---|
-| Targeted contribution / integration / Streamlit suite | 112 passed |
-| Full suite, modified branch | 443 passed, 18 failed, 4 errors, 3 deselected |
+| Targeted contribution / integration / Streamlit suite | 114 passed |
+| Full suite, modified branch | 445 passed, 18 failed, 4 errors, 3 deselected |
 | Full suite, untouched upstream in a separate worktree | 402 passed, 18 failed, 4 errors, 3 deselected |
 | New failing test IDs compared with upstream | None |
 | Python compilation | Passed for `misinfo_agent` and `app` |
@@ -75,8 +75,12 @@ FAILED tests/test_prior_match.py::test_sri_lanka_versus_india_blocks_exact
 FAILED tests/test_rsp_tiers.py::test_rsp_and_curated_tiers
 ```
 
+## Backup and restore drill
+
+A quiesced synthetic run used the real SQLite checkpointer, audit journal and approved-memory Parquet file. After the review finished, each database was copied through SQLite's backup API and the Parquet file was copied from the same stopped run. All three files were restored into a separate directory. Both restored databases passed integrity checks. Opening the restored case returned the same public report, revision, reviewer history, pending queue and approved-memory content. Retrying synchronization found zero outstanding projections. This drill covers single-instance recovery on local storage. The target deployment still needs a restore using its actual persistent storage.
+
 ## Project handoff
 
-[Team PR #16](https://github.com/vasisht2004/misinformation_agenticai/pull/16) contains the implementation and regression tests. The final export checks cover private reviewer notes and distinguish zero confidence from a missing value. [The personal CCS repository](https://github.com/vishnusrivardhangollakaram-boop/2511202_CCS_IIMB) hosts the separate demonstration.
+[Team PR #16](https://github.com/vasisht2004/misinformation_agenticai/pull/16) contains the implementation and regression tests. The final export checks cover private reviewer notes and distinguish zero confidence from a missing value. The History page tests also cover reopening a recorded decision and enforcing sign-in before loading cases.
 
 Before a production release, verify the target OIDC callback, desktop and mobile layouts, live provider behavior on the approved corpus, and backup restoration.
