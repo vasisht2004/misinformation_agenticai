@@ -118,16 +118,20 @@ def case_workspace(card: dict, thread_id: str, *, reviewer_id: str, submit) -> N
                         "expected_revision": card.get("review_revision"), "evidence_ids": selected, "override": override})
     with report_tab:
         downloads(card, key=f"case_{thread_id}")
-        st.subheader("Review history")
-        events = card.get("review_history") or []
-        if not events:
-            st.caption("No reviewer decision has been recorded yet.")
-        for event in reversed(events):
-            with st.container(border=True):
-                st.write(str(event.get("action") or "").replace("_", " ").title())
-                st.caption(f"{event.get('created_at', '')} · {event.get('reviewer', '')}")
-                st.text(event.get("note") or "")
-                st.caption(f"Verdict: {event.get('previous_verdict') or 'Undecided'} → {event.get('verdict') or 'Undecided'}")
-                st.caption("Inspected sources: " + (", ".join(event.get("inspected_evidence_ids") or []) or "None"))
-                if event.get("override"):
-                    st.warning("Reviewer override recorded")
+        review_history(card)
+
+
+def review_history(card: dict) -> None:
+    st.subheader("Review history")
+    events = card.get("review_history") or []
+    if not events:
+        st.caption("No reviewer decision has been recorded yet.")
+    for event in reversed(events):
+        with st.container(border=True):
+            st.write(str(event.get("action") or "").replace("_", " ").title())
+            st.caption(f"{event.get('created_at', '')} · {event.get('reviewer', '')}")
+            st.text(event.get("note") or "")
+            st.caption(f"Verdict: {event.get('previous_verdict') or 'Undecided'} → {event.get('verdict') or 'Undecided'}")
+            st.caption("Inspected sources: " + (", ".join(event.get("inspected_evidence_ids") or []) or "None"))
+            if event.get("override"):
+                st.warning("Reviewer override recorded")
