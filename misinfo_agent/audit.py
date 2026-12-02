@@ -157,15 +157,31 @@ def _append_addition(path: Path, state: dict) -> None:
     row = pd.DataFrame([{
         "claim": state.get("claim") or "",
         "verdict": state.get("verdict") or "",
-        "true_version": state.get("true_version") or "",
+        "true_version": (state.get("correction_message") if state.get("human_edited") else state.get("true_version")) or "",
         "date": state.get("claim_date") or "",
         "source": "reviewer",
+        "review_event_id": str((state.get("human") or {}).get("event_id") or ""),
     }])
     if path.exists():
         # columns= so a future extra column cannot pull a body in.
-        old = pd.read_parquet(path, columns=["claim", "verdict", "true_version", "date", "source"])
+        from pyarrow.parquet import read_schema
+        names = read_schema(path).names
+        columns = [name for name in ("claim", "verdict", "true_version", "date", "source", "review_event_id") if name in names]
+        old = pd.read_parquet(path, columns=columns)
+        event_id = row.iloc[0]["review_event_id"]
+        if event_id and "review_event_id" in old and event_id in set(old["review_event_id"].dropna()):
+            return
         row = pd.concat([old, row], ignore_index=True)
-    row.to_parquet(path, index=False)
+    # Same-directory rename prevents a partial parquet file after interruption.
+    import os
+    import tempfile
+    fd, temporary = tempfile.mkstemp(prefix=".review-", suffix=".parquet", dir=path.parent)
+    os.close(fd)
+    try:
+        row.to_parquet(temporary, index=False)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def _search_capped(state: dict) -> str:
