@@ -26,7 +26,7 @@ python -m pip install -r requirements-review.txt
 python -m streamlit run app/streamlit_app.py
 ```
 
-The extra requirements file includes the team's pinned runtime plus Authlib. `app/requirements.txt` delegates to it so a Streamlit Community Cloud deployment using `app/streamlit_app.py` installs authentication support. The upstream runtime includes large model dependencies; provision enough disk and RAM. This contribution does not change those pins or claim a successful fresh Cloud deployment.
+The extra requirements file includes the team's pinned runtime plus Authlib. Install it with the command above when you run the review desk. There is no separate `app/requirements.txt`; a Streamlit Community Cloud deploy is not part of this setup. The upstream runtime includes large model dependencies; provision enough disk and RAM. This contribution does not change those pins.
 
 Configure an OIDC application with your provider. Add the exact callback URL to the provider and place the following **template** in Streamlit secrets. Replace placeholders with real values; never commit the completed file.
 

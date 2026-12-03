@@ -30,3 +30,31 @@ def test_uncited_true_version_cannot_become_correction():
 
 def test_correction_removes_citations_without_dangling_spaces():
     assert _correction("The record says 2023 [E1].", []) == "The record says 2023."
+
+
+def test_grouped_citation_sentence_with_valid_ids_is_kept():
+    result = _guard_sentences(
+        "India has 28 states and 8 union territories [E1, E2, E3]. Tight [E1,E3]. Archive [C1, E2].",
+        {"E1", "E2", "E3"},
+        [],
+        "A1",
+    )
+    assert result == (
+        "India has 28 states and 8 union territories [E1][E2][E3]. "
+        "Tight [E1][E3]. Archive [C1][E2]."
+    )
+
+
+def test_grouped_citation_with_one_out_of_scope_id_is_dropped():
+    assert _guard_sentences("Claim [E1, E9].", {"E1"}, [], "A1") == ""
+
+
+def test_correction_strips_grouped_ids_cleanly():
+    spaced = _correction("The record says 1935 [E1, E2].", [])
+    tight = _correction("Established [E1,E3] under the Act.", [])
+    archive = _correction("Seen before [C1, E2].", [])
+    assert spaced == "The record says 1935."
+    assert tight == "Established under the Act."
+    assert archive == "Seen before [C1]."
+    assert "[" not in spaced and "[" not in tight
+    assert "," not in spaced and "," not in tight and "," not in archive

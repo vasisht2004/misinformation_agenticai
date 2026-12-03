@@ -55,6 +55,10 @@ _FROM_ARCHIVE = {
 _TRUSTED_DATE = {"htmldate", "url", "trafilatura", "tavily", "page", "text", "linkedin_id"}
 
 _CITE = re.compile(r"\[(E\d+)\]")
+# Several ids in one pair of brackets. _CITE stays a single "[E1]": a
+# grouped write would otherwise look uncited. At least one comma, so a
+# lone "[E1]" is not rewritten.
+_GROUPED_CITE = re.compile(r"\[([EC]\d+(?:\s*,\s*[EC]\d+)+)\]")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
 # Shareable lines used only when the model returned nothing usable.
@@ -658,12 +662,29 @@ def _per_atomic(
     return explanations, kinds
 
 
+def _separate_cites(text: str) -> str:
+    """Turn a grouped citation into one bracket per id.
+
+    The model writes "[E1, E2, E3]", "[E1,E3]", and "[C1, E2]". _CITE only
+    matches "[E1]", so the guard dropped the whole sentence as uncited and
+    the correction left the comma list in the shareable line. Splitting
+    first is what lets that same pattern see every id. A single "[E1]"
+    is already the form _CITE expects, so it is left alone.
+    """
+    def split(match: re.Match) -> str:
+        ids = re.findall(r"[EC]\d+", match.group(1))
+        return "".join(f"[{ident}]" for ident in ids)
+
+    return _GROUPED_CITE.sub(split, text or "")
+
+
 def _guard_sentences(text: str, allowed: set[str], notes: list[str], label: str) -> str:
     """Require an in-scope evidence citation on each generated sentence.
 
     This checks attribution, not semantic entailment or source reliability.
     Deterministic fallback messages are built separately by _template.
     """
+    text = _separate_cites(text)
     kept = []
     for sentence in _sentences(text):
         cited = _CITE.findall(sentence)
@@ -780,6 +801,7 @@ def _cite_archive(text: str) -> str:
 
 def _correction(text: str, notes: list[str]) -> str:
     """The shareable line. Evidence ids are stripped, not left for a reader."""
+    text = _separate_cites(text)
     if _CITE.search(text):
         notes.append("correction_message cited evidence ids; they were removed.")
         text = _CITE.sub("", text)
@@ -1075,7 +1097,7 @@ def _ids_for(evidence: list[dict], atomic_id: str) -> set[str]:
 
 def _ids_in(text: str) -> list[str]:
     seen = []
-    for item in _CITE.findall(text):
+    for item in _CITE.findall(_separate_cites(text)):
         if item not in seen:
             seen.append(item)
     return seen
@@ -1096,6 +1118,7 @@ def _sentences(text: str) -> list[str]:
 
 
 def _trim(text: str, limit: int, notes: list[str], label: str) -> str:
+    text = _separate_cites(text)
     words = text.split()
     if len(words) <= limit:
         return " ".join(words)

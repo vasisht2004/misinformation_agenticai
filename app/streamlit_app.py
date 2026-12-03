@@ -219,8 +219,84 @@ def _get_card(thread_id: str) -> dict:
     return {}
 
 
+# A deployed desk with no OIDC stays closed. A developer opening this
+# process on their own machine has no secrets file and still needs the
+# queue. The host has to be one we can see, and every host we can see
+# has to be loopback. An empty request is not local: AppTest and a
+# proxy that hid the host both stay fail-closed.
+_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
+
+def _secrets_section(name: str):
+    """One secrets table, or nothing when the file or the table is absent."""
+    try:
+        return st.secrets.get(name, {})
+    except (FileNotFoundError, KeyError):
+        return {}
+
+
+def _auth_configured() -> bool:
+    """True when [auth] is present. An empty table is not a configured provider."""
+    return bool(_secrets_section("auth"))
+
+
+def _hostname_from_url(url: str) -> str:
+    return (urlsplit(url or "").hostname or "").lower()
+
+
+def _hostname_from_host_header(header: str) -> str:
+    """Host without the port. A bare IPv6 value is left intact."""
+    text = (header or "").strip().lower()
+    if not text:
+        return ""
+    if text.startswith("["):
+        end = text.find("]")
+        return text[1:end] if end > 1 else ""
+    if text.count(":") == 1:
+        text = text.split(":", 1)[0]
+    return text.strip(".")
+
+
+def _request_hostnames() -> list[str]:
+    """Hosts this session actually presented. Empty when the request hid them."""
+    found: list[str] = []
+    try:
+        header = str(st.context.headers.get("Host", "") or "")
+    except Exception:
+        header = ""
+    header_host = _hostname_from_host_header(header)
+    if header_host:
+        found.append(header_host)
+    try:
+        raw = st.context.url or ""
+    except Exception:
+        raw = ""
+    url_host = _hostname_from_url(str(raw)) if raw else ""
+    if url_host and url_host not in found:
+        found.append(url_host)
+    return found
+
+
+def _served_locally() -> bool:
+    """True only when the browser host is localhost or 127.0.0.1."""
+    names = _request_hostnames()
+    return bool(names) and all(name in _LOCAL_HOSTS for name in names)
+
+
+def _local_operator() -> bool:
+    """Unsigned local desk. A configured [auth] section never takes this path."""
+    return (not _auth_configured()) and _served_locally()
+
+
 def _reviewer() -> str:
+    # Checked before the provider so the queue badge can count rows on
+    # this machine. A remote host still goes through reviewer_identity
+    # and raises, which keeps the badge at zero.
+    if _local_operator():
+        return "local|operator"
     from misinfo_agent.review_access import reviewer_identity
+    # The review table is an AttrDict, not a plain dict. Read it the same
+    # way as before: a missing file or a missing table is an empty allowlist.
     try:
         settings = st.secrets.get("review", {})
         allowed = list(settings.get("allowed_subjects", []))
@@ -231,14 +307,10 @@ def _reviewer() -> str:
 
 def _require_reviewer() -> str | None:
     try:
-        return _reviewer()
+        actor = _reviewer()
     except PermissionError as exc:
         st.info(str(exc))
-        try:
-            configured = bool(st.secrets.get("auth", {}))
-        except (FileNotFoundError, KeyError):
-            configured = False
-        if configured:
+        if _auth_configured():
             if st.user.to_dict().get("is_logged_in"):
                 if st.button("Sign out"):
                     st.logout()
@@ -247,6 +319,11 @@ def _require_reviewer() -> str | None:
         else:
             st.caption("The administrator must configure OIDC sign-in and the reviewer allowlist before this desk can be used.")
         return None
+    # Review and History are the only callers. The badge uses _reviewer
+    # alone, so this line does not appear on Check.
+    if actor == "local|operator":
+        st.caption("Local mode, sign-in not configured")
+    return actor
 
 
 def _apply_review(job: dict):
