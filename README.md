@@ -38,3 +38,7 @@ pytest
 ```
 
 Never commit `.env`. Work on `feat/<area>`. Open a pull request into `main`; Vash reviews it. Never commit `data/` or `.env`.
+
+## Evidence review contribution (steps 8, 9, 10, 13–15)
+
+The feature branch adds citation checks, a gate explanation, an authenticated evidence-first review desk, durable review events, and downloadable evidence reports. See [the review workflow and setup guide](docs/REVIEW_WORKFLOW.md), [design references](docs/DESIGN_REFERENCES.md), and [validation results](docs/VALIDATION_REVIEW_WORKFLOW.md). External email/webhook delivery remains unconfigured.

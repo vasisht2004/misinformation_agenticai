@@ -484,7 +484,12 @@ def test_nonblocking_alert_finishes_and_apply_review_approves(offline, monkeypat
     updated = apply_review(
         "open-alert",
         "approve",
-        note="ok",
+        note="Inspected E1 and the original record; the proposed verdict is supported.",
+        reviewer_id="test-issuer|reviewer",
+        evidence_ids=["E1"],
+        expected_revision=get_card("open-alert", checkpoint_path=tmp_path / "checkpoints.db",
+                                   db_path=tmp_path / "audit.db",
+                                   additions_path=tmp_path / "memory_additions.parquet")["review_revision"],
         checkpoint_path=tmp_path / "checkpoints.db",
         db_path=tmp_path / "audit.db",
         additions_path=tmp_path / "memory_additions.parquet",

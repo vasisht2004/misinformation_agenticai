@@ -234,78 +234,34 @@ def get_card(
     db_path: Path | str | None = None,
     additions_path: Path | str | None = None,
 ) -> dict:
-    """The stored result card for a finished thread. No re-run."""
+    """Current case with revision and durable review history; no provider calls."""
+    from misinfo_agent.review_store import card_for
     state = _load_thread(thread_id, checkpoint_path, db_path, additions_path)
-    card = state.get("result")
-    if isinstance(card, dict) and card.get("verdict") is not None or (isinstance(card, dict) and card):
-        return card
-    from misinfo_agent.output import render
-    return render(state)["result"]
+    path = _audit_path(db_path)
+    if not path.exists():
+        from misinfo_agent.output import render
+        from misinfo_agent.review_store import revision
+        return {**render(state)["result"], "review_revision": revision(state), "review_history": []}
+    with sqlite3.connect(path) as conn:
+        return card_for(state, conn, thread_id)
 
 
 def apply_review(
-    thread_id: str,
-    action: str,
-    verdict: str | None = None,
-    correction: str | None = None,
-    note: str | None = None,
-    *,
-    checkpoint_path: Path | str | None = None,
-    db_path: Path | str | None = None,
-    additions_path: Path | str | None = None,
+    thread_id: str, action: str, verdict: str | None = None,
+    correction: str | None = None, note: str | None = None, *,
+    reviewer_id: str = "", expected_revision: str = "", evidence_ids: list[str] | None = None,
+    override: bool = False, checkpoint_path=None, db_path=None, additions_path=None,
 ) -> dict:
-    """Record approve, edit, or reject on a finished thread.
+    """Trusted Python boundary. Web callers must authenticate before calling.
 
-    Updates the checkpoint and the audit row. Does not resume the graph
-    and does not call a model. Approve queues the same memory row the
-    blocking path queued.
+    Revision, actor, rationale and evidence attestations are mandatory. A request
+    for evidence stays pending and records the research task; it spends no quota.
     """
-    chosen = str(action or "").strip().lower()
-    if chosen not in {"approve", "edit", "reject"}:
-        raise ValueError("action must be approve, edit, or reject")
-    state = _load_thread(thread_id, checkpoint_path, db_path, additions_path)
-    note_text = " ".join(str(note or "").split())
-    updates = {
-        "human_action": chosen,
-        "human_edited": False,
-        "note": note_text,
-        "provisional": False,
-        "alert_pending_approval": False,
-        "needs_human": False,
-        "human": {
-            "status": "done",
-            "reviewer": "queue",
-            "action": chosen,
-            "note": note_text,
-        },
-    }
-    if chosen == "approve":
-        updates["review_status"] = "approved"
-        updates["review_reason"] = ""
-    elif chosen == "edit":
-        updates["review_status"] = "edited"
-        updates["human_edited"] = True
-        if isinstance(verdict, str) and verdict.strip():
-            updates["verdict"] = verdict.strip()
-        if isinstance(correction, str):
-            updates["correction_message"] = " ".join(correction.split())
-        updates["review_reason"] = ""
-    else:
-        updates["review_status"] = "rejected"
-        updates["verdict"] = "Unverifiable"
-        updates["unverifiable_reason"] = state.get("unverifiable_reason") or "error"
-        updates["note"] = note_text or "rejected by reviewer"
-        updates["human"]["note"] = updates["note"]
-    merged = {**state, **updates}
-    from misinfo_agent.output import render
-    card = render(merged)["result"]
-    updates["result"] = card
-    graph = _graph(checkpoint_path, db_path, additions_path)
-    graph.update_state({"configurable": {"thread_id": thread_id}}, updates)
-    _delete_pending(db_path, thread_id)
-    from misinfo_agent.audit import audit
-    audit(merged, db_path=db_path, additions_path=additions_path)
-    return card
+    from misinfo_agent.review_store import record
+    return record(thread_id, str(action or "").strip().lower(), reviewer_id=reviewer_id,
+                  expected_revision=expected_revision, evidence_ids=evidence_ids, note=note,
+                  verdict=verdict, correction=correction, override=override,
+                  checkpoint_path=checkpoint_path, db_path=db_path, additions_path=additions_path)
 
 
 def _review_open(state: dict, *, db_path, thread_id: str | None) -> dict:

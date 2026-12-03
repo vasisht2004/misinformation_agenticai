@@ -209,10 +209,11 @@ def assess(state: dict) -> dict:
         "true_version",
         50,
     )
-    correction = _correction(
-        draft.correction_message if draft is not None else "",
-        notes,
-    )
+    # A forwardable line must come from the citation-checked summary.
+    # The separate model correction has no citation contract and can add facts.
+    correction = _correction(true_version, notes)
+    if draft is not None and draft.correction_message:
+        notes.append("Correction derived from the checked true_version; independent draft not used.")
     verdict, caveats, needs_human = _verdict(state, kinds, notes)
     core = _core_id(state)
     true_version, correction, what_we_found = _settle_text(
@@ -658,17 +659,18 @@ def _per_atomic(
 
 
 def _guard_sentences(text: str, allowed: set[str], notes: list[str], label: str) -> str:
-    """Drop a sentence whose bracketed id is missing or belongs elsewhere.
+    """Require an in-scope evidence citation on each generated sentence.
 
-    A sentence with no citation is kept. The rule drops invalid ids, and
-    a sentence that cites nothing has not cited a bad one. A sentence that
-    cites one good id and one bad id is dropped: the bad id means the
-    sentence is not grounded in this claim's rows.
+    This checks attribution, not semantic entailment or source reliability.
+    Deterministic fallback messages are built separately by _template.
     """
     kept = []
     for sentence in _sentences(text):
         cited = _CITE.findall(sentence)
         bad = [item for item in cited if item not in allowed]
+        if not cited:
+            notes.append(f"{label}: dropped an uncited generated sentence.")
+            continue
         if bad:
             notes.append(
                 f"{label}: dropped a sentence that cited {', '.join(bad)}, "
@@ -781,6 +783,7 @@ def _correction(text: str, notes: list[str]) -> str:
     if _CITE.search(text):
         notes.append("correction_message cited evidence ids; they were removed.")
         text = _CITE.sub("", text)
+    text = re.sub(r"\s+([.,;:!?])", r"\1", text)
     return " ".join(text.split())
 
 
@@ -1097,6 +1100,21 @@ def _trim(text: str, limit: int, notes: list[str], label: str) -> str:
     if len(words) <= limit:
         return " ".join(words)
     notes.append(f"{label}: cut from {len(words)} words to {limit}.")
+    # Preserve complete cited sentences; never cut off a trailing reference.
+    if _CITE.search(text):
+        kept = []
+        for sentence in _sentences(text):
+            if len(" ".join(kept + [sentence]).split()) > limit:
+                break
+            kept.append(sentence)
+        if kept:
+            return " ".join(kept)
+        # One overlong sentence: retain attribution with a labelled excerpt.
+        first = _sentences(text)[0]
+        ids = list(dict.fromkeys(_CITE.findall(first)))
+        suffix = " … " + " ".join(f"[{ident}]" for ident in ids)
+        budget = max(0, limit - len(suffix.split()))
+        return " ".join(_CITE.sub("", first).split()[:budget]) + suffix
     return " ".join(words[:limit])
 
 

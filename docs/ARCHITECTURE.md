@@ -89,6 +89,10 @@ Typical cost per claim: **3–6 LLM calls, ~5–7 searches, ~40 s.**
 - **`search_status`:** `ran` (a live call or a cache hit), `cache_only_miss`, `not_needed`, `monthly_cap`, or an error. The card also shows how many searches were live and how many were cached.
 - **Photographs.** `vision.py` calls Google Cloud Vision `WEB_DETECTION` only. EXIF is stripped when the JPEG is written. `webEntities` are ignored. `provenance.py` dates a page and applies `PHOTO_RULE` (`v2`: a partial counts only with a trusted date at least a year before the event in the caption). `wayback.py` can read the earliest Wayback CDX capture of a full or partial page, and of a full-match image file, as an existed_by day (`date_source` `wayback`). That day fills a missing trusted date, or replaces one only when the capture is earlier. It never moves a date later. The lookup is off (`ENABLED` is false): on the 16-image re-run it called img04 and img06, both gold True, Misleading. `image_memory.py` stores the embedding of the extracted claim, not the pixels, and reuses a verdict for the same photograph and the same caption. Out of context is Misleading.
 
+### Evidence review contribution (steps 8, 9, 10, 13–15)
+
+The feature contribution described in [REVIEW_WORKFLOW.md](REVIEW_WORKFLOW.md) adds sentence-level citation checks, a readable gate explanation, an authenticated review desk with revision protection and immutable events, and downloadable reports/approved correction exports. Gate thresholds and the shared state remain unchanged. Corrections derive from the checked true-version summary. The default non-blocking review API now requires a trusted reviewer identity, rationale, inspected evidence IDs and a current case revision; the legacy blocking terminal path retains its existing semantics. External email/webhook delivery remains unconfigured.
+
 ## 4. State contract (`misinfo_agent/state.py`)
 
 One `ClaimState` dict travels through every box. Each node returns only the keys it changes.
