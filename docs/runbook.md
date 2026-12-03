@@ -64,11 +64,22 @@ Review does not pause the run. The card is shown, and a row that needs a person 
 from misinfo_agent.review import apply_review, get_card, list_pending
 
 pending = list_pending()
-apply_review(pending[0]["thread_id"], "approve")
-get_card(pending[0]["thread_id"])
+thread_id = pending[0]["thread_id"]
+card = get_card(thread_id)
+apply_review(
+    thread_id,
+    "approve",
+    reviewer_id="issuer|subject",
+    expected_revision=card["review_revision"],
+    evidence_ids=["E1"],
+    note="Checked E1 against the claim before approving this verdict.",
+)
+get_card(thread_id)
 ```
 
-Approve keeps the verdict and sets `review_status` to approved. The row leaves the queue. Edit replaces the verdict. Reject clears it. None of the three calls a model or searches.
+`reviewer_id` is the trusted actor. `expected_revision` is `review_revision` from `get_card`, so a form opened before someone else saved is refused. `evidence_ids` are the sources that were actually inspected. The note has to be at least 20 characters.
+
+Approve keeps the verdict and sets `review_status` to approved. The row leaves the queue. Edit replaces the verdict. Reject clears it. Request evidence is the `more_evidence` action: it records the gap, leaves the row on the queue, and does not call a model or search. None of the four calls a model or searches.
 
 ## What a card always has
 

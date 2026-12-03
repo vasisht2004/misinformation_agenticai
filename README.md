@@ -14,6 +14,8 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
+The review desk also needs its extra: `pip install -r requirements-review.txt`.
+
 Get `data/raw/classified_v2.parquet` and `data/raw/bge_m3_primary_claim.parquet` from Vash. They are not in git. Check them against DATA.md:
 
 ```bash

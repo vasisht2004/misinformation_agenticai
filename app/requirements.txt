@@ -1,3 +1,0 @@
-# Streamlit Cloud looks beside app/streamlit_app.py first.
-# Include the shared pins unchanged, plus the authentication dependency.
--r ../requirements-review.txt
