@@ -961,6 +961,56 @@ PRIORITY_MEDIUM = 0.35
 REACH_LOG_CAP = 20
 REACH_FORWARD_MANY = 4
 REACH_FORWARD_RECEIVED = 1
+# A tight family match is one storyline that has already been fact-checked,
+# so it is evidence the claim is circulating. It counts as 4, the same as
+# WhatsApp's "Forwarded many times", and not as one point per archived
+# article. A family of several hundred checks is still one rumour. Adding
+# the raw size would push log1p past REACH_LOG_CAP and pin reach at 1,
+# which would drown the harm term. The log cap still applies to the sum.
+# A family that failed the tightness cutoff is not on the state, so it
+# adds nothing.
+REACH_FAMILY_HITS = 4
+
+# Box 5 may attach a rumour-family match and an out-of-context photo hint.
+# Off leaves the family and the photo hint empty. The verdict, the gate,
+# the confidence score and decide do not read this flag. Priority does,
+# and only for the reach term.
+PATTERNS_ENABLED = True
+
+# Warning level, written onto patterns["warning"] after box 6. It is a
+# reading of the wording and of past fact-checks. It is not a verdict.
+# The verdict, the gate, the confidence score and decide do not read it.
+# Very similar to a claim fact-checked as false by <site> in <year>
+WARN_EXACT_FALSE = 4
+# Very similar to a claim fact-checked as false by <site> in <year>.
+# 2, not 3: the true Chandrayaan-3 landing (f13) is only similar to a
+# false fact-check and also sits in that rumour family. 3 plus the
+# family was already High. 2 stays Medium on its own, and with the
+# family it stays at 4.
+WARN_SIMILAR_FALSE = 2
+# Part of a rumour storyline fact-checked <size> times since <first_year>
+WARN_FAMILY = 2
+# Same storyline sentence. Added when the story was checked across at
+# least WARN_FAMILY_YEARS distinct years.
+WARN_FAMILY_LONG = 1
+WARN_FAMILY_YEARS = 3
+# Looks like an old photo or video reused
+WARN_PHOTO = 2
+# Uses <sign>, <sign>
+WARN_SIGN = 1
+# Uses <sign>, <sign>. A request for money, data, or a click is heavier
+# than a banner word.
+WARN_SIGN_HEAVY = 2
+# The wording group cannot outscore one similar false fact-check.
+WARN_WORDING_CAP = 3
+WARN_HEAVY_SIGNS = (
+    "Free money or guaranteed returns",
+    "Request for personal data or payment",
+    "Suspicious link or contact",
+)
+# High is 5 and above. Medium is 2, 3 or 4. Low is 0 or 1.
+WARN_LEVEL_HIGH = 5
+WARN_LEVEL_MEDIUM = 2
 
 # Urgency points, capped at 1 inside priority.py. The word cap stops
 # five synonyms of "breaking" from saturating the component on their own.

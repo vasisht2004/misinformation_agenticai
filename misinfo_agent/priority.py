@@ -273,12 +273,24 @@ def _reach(state: dict) -> tuple[float, str]:
     else:
         forward = 0
         forward_line = "It has no WhatsApp forwarded label."
-    raw = repeats + debunked + sightings + forward
+    # Only a family that already cleared both cutoffs is on the state.
+    # The bonus is a fixed 4 (see REACH_FAMILY_HITS), never the family size.
+    family_hits = 0
+    patterns = state.get("patterns")
+    if isinstance(patterns, dict) and isinstance(patterns.get("family"), dict):
+        family_hits = int(config.REACH_FAMILY_HITS)
+    raw = repeats + debunked + sightings + forward + family_hits
     score = _unit(math.log1p(raw) / math.log1p(config.REACH_LOG_CAP))
+    family_line = ""
+    if family_hits:
+        family_line = (
+            f" A matched rumour family adds {family_hits}, the same as "
+            "forwarded many times, not one point per archived article."
+        )
     line = (
         f"Reach is {score:.2f} from {_plural(repeats, 'repeat submission')}, "
         f"{_plural(debunked, 'other debunk')}, and {_plural(sightings, 'circulation sighting')}. "
-        f"{forward_line}"
+        f"{forward_line}{family_line}"
     )
     return score, line
 

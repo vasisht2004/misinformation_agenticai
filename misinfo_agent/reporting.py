@@ -56,7 +56,11 @@ def alert_allowed(card: dict) -> bool:
 
 
 def public_report(card: dict) -> dict:
-    """Explicit whitelist: no raw uploads, local paths, keys or reviewer identity."""
+    """Explicit whitelist: no raw uploads, local paths, keys, reviewer identity, or model_lean.
+
+    model_lean stays on the state and the audit row for evaluation. It is
+    Gemini's guess from memory, so the Markdown and JSON downloads omit it.
+    """
     keys = ("run_id", "claim", "verdict", "confidence", "explanation", "true_version",
             "what_we_found", "correction_message", "provisional", "needs_human", "review_status",
             "review_reason", "alert_pending_approval", "human_edited", "caveats", "sufficiency", "parts", "search_status")
@@ -83,6 +87,56 @@ def public_report(card: dict) -> dict:
     return report
 
 
+def _warning_lines(card: dict) -> list[str]:
+    """The band and its details, only when the card is allowed to show them.
+
+    True and Other omit the section entirely. The sentences are escaped
+    the same way as the rest of the report.
+    """
+    from misinfo_agent.warning_level import WARNING_FOOTER, show_warning, storyline_line
+
+    if not show_warning(card.get("verdict")):
+        return []
+    warning = card.get("warning") if isinstance(card.get("warning"), dict) else None
+    if not warning or not str(warning.get("level") or "").strip():
+        return []
+    lines = [f"**Warning level:** {_text(warning.get('level'))}", ""]
+    for reason in list(warning.get("reasons") or [])[:3]:
+        text = str(reason or "").strip()
+        if text:
+            lines.append(f"- {_text(text)}")
+    if len(lines) > 2:
+        lines.append("")
+    detail = card.get("suspicious") if isinstance(card.get("suspicious"), dict) else {}
+    for row in detail.get("warning_signs") or []:
+        if not isinstance(row, dict):
+            continue
+        quote = str(row.get("text") or "").strip()
+        label = str(row.get("label") or "").strip()
+        if quote:
+            lines.append(f"- {_text(label)}: “{_text(quote)}”")
+    family = detail.get("family") if isinstance(detail.get("family"), dict) else None
+    line = storyline_line(family)
+    if line:
+        lines.append(f"- {_text(line)}")
+    for row in list((family or {}).get("examples") or [])[:2]:
+        if not isinstance(row, dict):
+            continue
+        site = str(row.get("site") or "").strip() or "Fact-check"
+        when = str(row.get("date") or "").strip()
+        label = f"{site}, {when}" if when else site
+        link = safe_url(row.get("url"))
+        if link:
+            lines.append(f"- {_text(label)} — {_text(link)}")
+        else:
+            lines.append(f"- {_text(label)}")
+    photo = str(detail.get("photo_tip") or "").strip()
+    if photo:
+        lines.append(f"- {_text(photo)}")
+    lines += ["", _text(WARNING_FOOTER), ""]
+    return lines
+
+
 def report_json(card: dict) -> str:
     return json.dumps(public_report(card), ensure_ascii=False, indent=2, allow_nan=False)
 
@@ -99,7 +153,9 @@ def report_markdown(card: dict) -> str:
     if r.get("provisional") or r.get("needs_human"):
         status = "PROVISIONAL — " + status
     lines = ["# Evidence review report", "", f"**Status:** {_text(status)}", "",
-             f"**Claim:** {_text(r.get('claim'))}", "", f"**Verdict:** {_text(r.get('verdict') or 'Undecided')}", "",
+             f"**Claim:** {_text(r.get('claim'))}", "", f"**Verdict:** {_text(r.get('verdict') or 'Undecided')}", ""]
+    lines.extend(_warning_lines(card))
+    lines += [
              f"**Confidence:** {_text(r['confidence']) if r['confidence'] is not None else 'Not recorded'}. {CONFIDENCE_NOTE}", "",
              "## Original automated evidence analysis" if r.get("human_edited") else "## Evidence analysis", "",
              _text(r.get("explanation")), "", "## Evidence sufficiency", ""]
