@@ -1,9 +1,11 @@
 """Boxes 1–2: turn a submission into clean text and a duplicate id.
 
 No model call lives here. The verdict is decided later, from evidence.
-What this box records about shouting, forwarding, and named authorities
-is a warning sign for the result card and for priority (box 11). It is
-not a reason to call the claim false.
+What this box records about shouting and forwarding is a warning sign
+for the result card and for priority (box 11). A named office (RBI,
+PIB, a ministry) is not one of those signs. A vague stamp with no
+office ("doctors say", "according to reports") is. None of this is a
+reason to call the claim false.
 
 Scope of this module: English text, a URL, or an image. Video and audio
 are out of scope and are rejected rather than treated as a paragraph.
@@ -72,37 +74,31 @@ _OUT_OF_SCOPE = "out of scope (not English)"
 # a foreign language. Length is the reason the brief gives for that case.
 _MIN_CONTENT_WORDS = 5
 
-# Bodies Indian forwards name instead of linking a notice. WHO is
-# capitals only: the lowercase word "who" is ordinary English, and
-# counting it would mark half of all sentences as an authority claim.
-# The match is dropped when a URL sits next to the name. A bare name
-# is the warning sign; a link is something the reader can open.
-_AUTHORITIES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("AIIMS", re.compile(r"\bAIIMS\b", re.IGNORECASE)),
-    ("RBI", re.compile(r"\bRBI\b", re.IGNORECASE)),
-    ("WHO", re.compile(r"\bWHO\b")),
-    ("PIB", re.compile(r"\bPIB\b", re.IGNORECASE)),
-    ("police", re.compile(r"\bpolice\b", re.IGNORECASE)),
-    ("ICMR", re.compile(r"\bICMR\b", re.IGNORECASE)),
-    ("ISRO", re.compile(r"\bISRO\b", re.IGNORECASE)),
-    ("NASA", re.compile(r"\bNASA\b", re.IGNORECASE)),
-    ("SEBI", re.compile(r"\bSEBI\b", re.IGNORECASE)),
-    ("CBI", re.compile(r"\bCBI\b")),
-    ("NIA", re.compile(r"\bNIA\b")),
-    ("UNESCO", re.compile(r"\bUNESCO\b", re.IGNORECASE)),
-    ("UNICEF", re.compile(r"\bUNICEF\b", re.IGNORECASE)),
-    ("IMF", re.compile(r"\bIMF\b")),
-    ("CDC", re.compile(r"\bCDC\b")),
-    ("Supreme Court", re.compile(r"\bSupreme\s+Court\b", re.IGNORECASE)),
-    ("Election Commission", re.compile(r"\bElection\s+Commission\b", re.IGNORECASE)),
-    ("World Bank", re.compile(r"\bWorld\s+Bank\b", re.IGNORECASE)),
+# A borrowed stamp with nobody to look up. "RBI said" and "the health
+# ministry said" name an office, so they are not on this list: a reader
+# can open that office. "Doctors say" and "according to reports" do not
+# name one. say/said/claim are the same phrase, not extra ideas. The
+# label is what the card quotes; the pattern is what the message wrote.
+_VAGUE_AUTHORITY: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("doctors say", re.compile(r"\bdoctors?\s+(?:say|said|claim|claims|claimed)\b", re.IGNORECASE)),
+    ("scientists say", re.compile(r"\bscientists?\s+(?:say|said|claim|claims|claimed)\b", re.IGNORECASE)),
+    ("experts say", re.compile(r"\bexperts?\s+(?:say|said|claim|claims|claimed)\b", re.IGNORECASE)),
+    ("sources said", re.compile(r"\bsources?\s+(?:say|said|claim|claims|claimed)\b", re.IGNORECASE)),
+    ("government sources", re.compile(r"\bgovernment\s+sources\b", re.IGNORECASE)),
+    ("officials said", re.compile(r"\bofficials?\s+(?:say|said|claim|claims|claimed)\b", re.IGNORECASE)),
+    (
+        "a study shows",
+        re.compile(
+            r"\b(?:a\s+)?stud(?:y|ies)\s+(?:show|shows|showed|shown|find|finds|found)\b",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "according to reports",
+        re.compile(r"\baccording\s+to\s+(?:a\s+|the\s+)?(?:reports?|sources)\b", re.IGNORECASE),
+    ),
 )
-
-# How close a URL has to be before we treat the authority as cited.
-# The window is characters, not words: forwards paste the link on the
-# same line as the name.
-_AUTHORITY_URL_WINDOW = 40
-_URL_IN_TEXT = re.compile(r"https?://|www\.", re.IGNORECASE)
+VAGUE_AUTHORITY_LABELS = frozenset(label for label, _pattern in _VAGUE_AUTHORITY)
 
 # Shouting words. Counted so priority and the card can show them.
 # They are not removed from the claim except where the brief says so
@@ -513,16 +509,24 @@ def _style_signals(raw: str, *, count_emoji: bool = True) -> dict:
     # U+203C is one character and two exclamation marks. Count it as two
     # so a banner of ‼ and a banner of !! weigh the same.
     exclaim = raw.count("!") + 2 * raw.count("‼") + raw.count("❗") + raw.count("⁉")
+    emoji_count = len(_EMOJI_CHAR.findall(raw)) if count_emoji else 0
     return {
         "urgency_words": urgency,
         "share_request": any(pattern.search(raw) for pattern in _SHARE_REQUESTS),
         "forwarded_label": label,
         "caps_ratio": caps_ratio,
         "exclaim_count": exclaim,
-        "emoji_count": len(_EMOJI_CHAR.findall(raw)) if count_emoji else 0,
+        "emoji_count": emoji_count,
         "authority_mentions": _authorities(raw),
         "conspiracy_phrases": [name for name, pattern in _CONSPIRACY if pattern.search(raw)],
         "certainty_words": [name for name, pattern in _CERTAINTY if pattern.search(raw)],
+        # The exact characters that fired each sign, taken from the raw
+        # message before cleaning deletes them. The card quotes these.
+        # Caps, exclamation marks and emoji are included only when they
+        # cross the same bar alarm_style uses. A single "!" is not a sign.
+        "matched_spans": _matched_spans(
+            raw, caps_ratio=caps_ratio, exclaim=exclaim, emoji_count=emoji_count, count_emoji=count_emoji
+        ),
     }
 
 
@@ -568,17 +572,86 @@ def _caps_ratio(raw: str) -> float:
     return round(upper / total, 4)
 
 
-def _authorities(raw: str) -> list[str]:
-    found: list[str] = []
-    for name, pattern in _AUTHORITIES:
+def _matched_spans(
+    raw: str,
+    *,
+    caps_ratio: float,
+    exclaim: int,
+    emoji_count: int,
+    count_emoji: bool,
+) -> list[dict]:
+    """The substrings a sign actually matched. Labels without a quote are not invented.
+
+    Each item is {kind, label, text}. `text` is pattern.group(0), the
+    characters in the message, not the normalised label. A named office
+    is not a span. Only a vague-authority phrase is.
+    """
+    spans: list[dict] = []
+    for label, pattern in _URGENCY:
         match = pattern.search(raw)
-        if match is None:
-            continue
-        start = max(0, match.start() - _AUTHORITY_URL_WINDOW)
-        end = min(len(raw), match.end() + _AUTHORITY_URL_WINDOW)
-        if _URL_IN_TEXT.search(raw[start:end]):
-            continue
-        found.append(name)
+        if match is not None:
+            spans.append({"kind": "urgency", "label": label, "text": match.group(0)})
+    for pattern in _SHARE_REQUESTS:
+        match = pattern.search(raw)
+        if match is not None:
+            spans.append({"kind": "share_request", "label": "share request", "text": match.group(0)})
+            break
+    many = _FORWARDED_MANY.search(raw)
+    received = _FORWARDED_RECEIVED.search(raw)
+    if many is not None:
+        spans.append({"kind": "forwarded_label", "label": _LABEL_MANY, "text": many.group(0)})
+    elif received is not None:
+        spans.append({"kind": "forwarded_label", "label": _LABEL_RECEIVED, "text": received.group(0)})
+    for name, pattern in _VAGUE_AUTHORITY:
+        match = pattern.search(raw)
+        if match is not None:
+            spans.append({"kind": "authority", "label": name, "text": match.group(0)})
+    for name, pattern in _CONSPIRACY:
+        match = pattern.search(raw)
+        if match is not None:
+            spans.append({"kind": "conspiracy", "label": name, "text": match.group(0)})
+    for name, pattern in _CERTAINTY:
+        match = pattern.search(raw)
+        if match is not None:
+            spans.append({"kind": "certainty", "label": name, "text": match.group(0)})
+    if caps_ratio > _ALARM_CAPS:
+        # The same tokens _caps_ratio counted: all-caps and longer than
+        # an acronym. Short names (RBI, AIIMS) are not the shout.
+        shouted = 0
+        for token in re.findall(r"[A-Za-z]+", raw or ""):
+            if token.isupper() and len(token) > _ACRONYM_CAP:
+                spans.append({"kind": "caps", "label": "shouting", "text": token})
+                shouted += 1
+                if shouted >= 6:
+                    break
+    if exclaim >= _ALARM_EXCLAIM:
+        shown = re.search(r"!{2,}|‼+|❗+|⁉+", raw or "")
+        if shown is not None:
+            spans.append({"kind": "exclaim", "label": "exclamation", "text": shown.group(0)})
+    if count_emoji and emoji_count >= _ALARM_EMOJI:
+        chars = _EMOJI_CHAR.findall(raw or "")
+        if chars:
+            spans.append({"kind": "emoji", "label": "emoji", "text": "".join(chars[:8])})
+    return spans
+
+
+def vague_authority_in_text(text: str) -> bool:
+    """True when the characters contain a vague-authority phrase.
+
+    A named office does not count. "RBI announced" is false. "Doctors
+    say" is true. The display uses this so a model label of "Fake or
+    vague authority" is shown only when the phrase is actually there.
+    """
+    raw = text or ""
+    return any(pattern.search(raw) for _label, pattern in _VAGUE_AUTHORITY)
+
+
+def _authorities(raw: str) -> list[str]:
+    """Vague phrases only. A named office is not stored as a mention."""
+    found: list[str] = []
+    for name, pattern in _VAGUE_AUTHORITY:
+        if pattern.search(raw):
+            found.append(name)
     return found
 
 

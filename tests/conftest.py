@@ -18,6 +18,10 @@ def _offline_llm(request, monkeypatch, tmp_path):
         "misinfo_agent.config.SUBMISSIONS_DB",
         tmp_path / "submissions.db",
     )
+    # Stance and repair labels are one file per passage under data/.
+    # An offline test must not write the demo's files, and a later test
+    # must not reuse a label the previous test saved.
+    monkeypatch.setenv("LABEL_CACHE_DIR", str(tmp_path / "label"))
     # The downscaled JPEG. Same reason as the submissions file: a test
     # must not leave screenshots under data/uploads.
     monkeypatch.setattr(

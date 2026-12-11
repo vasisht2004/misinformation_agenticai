@@ -374,6 +374,10 @@ def _merge_flags(model_flags: list[str], signals: dict) -> tuple[list[str], list
         found.append("Call to forward")
     if signals.get("forwarded_label"):
         found.append("Unverifiable source")
+    # authority_mentions is only a vague phrase ("doctors say"). A named
+    # office is not in that list. The model's own label is still kept:
+    # this function does not strip "Fake or vague authority" after the
+    # fact. The card hides that label unless the phrase is in the text.
     if signals.get("authority_mentions"):
         found.append("Fake or vague authority")
     certainty = [str(word) for word in (signals.get("certainty_words") or [])]

@@ -64,22 +64,11 @@ _NETWORK = (
     requests.RequestException,
 )
 
-_GARLIC = (
-    "‼️BREAKING‼️ Forwarded as received — AIIMS Delhi doctors have CONFIRMED "
-    "that drinking 2 spoons of raw garlic juice every morning cures Type 2 "
-    "diabetes in 30 days. Govt is hiding this to protect pharma companies!! "
-    "Send to 10 groups 🙏🙏"
-)
-
 _TEXT_EXAMPLES = (
-    {"label": "Garlic cure forward", "text": _GARLIC},
-    {
-        "label": "Metro and campus visit",
-        "text": (
-            "PM Narendra Modi inaugurated the Pink Line of Namma Metro in "
-            "Bengaluru and then visited the IIM Bangalore campus"
-        ),
-    },
+    # The garlic forward stayed Unverifiable: two tier-4 pages, and the
+    # search cap was already used, so the gate could not decide. This
+    # sentence is one of the 40 repeat rumours the memory already answered.
+    {"label": "Domino's KitKat pizza", "text": "Domino's is officially launching a KitKat pizza."},
     {"label": "HSBC leaves Sri Lanka", "text": "HSBC Bank is completely withdrawing from Sri Lanka"},
     {"label": "Hot lemon water and coronavirus", "text": "Drinking hot water with lemon kills coronavirus"},
     {"label": "Hot lemon water and cancer", "text": "Drinking hot lemon water kills cancer cells"},
@@ -87,8 +76,6 @@ _TEXT_EXAMPLES = (
 
 _VERDICT_RANGE = ["False", "Misleading", "True", "Unverifiable", "Other", "Withheld", "Undecided"]
 _VERDICT_COLORS = ["#E05A47", "#E8A33D", "#3FB27F", "#7C8AA5", "#5B6475", "#5B6475", "#5B6475"]
-_TIER_RANGE = ["T1", "T2", "T3", "T4"]
-_TIER_COLORS = ["#D4A84B", "#C5CDD6", "#8E99A8", "#5C6778"]
 
 
 def friendly(exc: BaseException) -> str:
@@ -183,6 +170,30 @@ def _pending_count() -> int:
     except Exception:
         log.exception("pending count failed")
         return 0
+
+
+def _queue_levels(rows) -> dict:
+    """Warning band for each queue row, from the stored card.
+
+    A card that cannot be opened leaves that row without a band. The
+    selector still shows priority and the claim.
+    """
+    levels = {}
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        ident = str(row.get("thread_id") or "")
+        if not ident:
+            continue
+        try:
+            card = _get_card(ident)
+        except Exception:
+            log.exception("queue warning level failed")
+            continue
+        warning = card.get("warning") if isinstance(card, dict) else None
+        if isinstance(warning, dict) and str(warning.get("level") or "").strip():
+            levels[ident] = str(warning.get("level")).strip()
+    return levels
 
 
 def _get_card(thread_id: str) -> dict:
@@ -577,21 +588,6 @@ def _show_error(page: str) -> None:
         st.error(message)
 
 
-def _cite_href(fixture: str, ident: str) -> str:
-    parts = ["page=check"]
-    if fixture:
-        parts.append("fixture=" + fixture)
-    parts.append("cite=" + ident)
-    safe = re_ident(ident)
-    return "?" + "&".join(parts) + "#ev-" + safe
-
-
-def re_ident(ident: str) -> str:
-    import re
-
-    return re.sub(r"[^A-Za-z0-9_-]", "", ident or "row")
-
-
 def _dark(chart: alt.Chart) -> alt.Chart:
     return (
         chart.configure(background="transparent")
@@ -630,14 +626,11 @@ def _filter_rows(rows, stances, tiers, highlight: str) -> list[dict]:
     return kept
 
 
-def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
+def _render_card(model: dict, *, highlight: str = "") -> None:
     ids = [row.get("id") for row in model.get("evidence") or [] if isinstance(row, dict) and row.get("id")]
     # C1 is the reused fact-check. A similar or none hit is not that chip.
     if str(model.get("match_type") or "").lower() == "exact":
         ids.append("C1")
-
-    def href_for(ident: str) -> str:
-        return _cite_href(fixture, ident)
 
     banner = components.search_banner_html(model)
     if banner:
@@ -646,20 +639,19 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
     image_block = components.image_check_html(model)
     if image_block:
         st.markdown(image_block, unsafe_allow_html=True)
-    # The evidence lean is computed from the rows. It sits above the
-    # model lean, which stays the dashed, weaker guess.
+    # From the evidence rows, and only on an Unverifiable card. The
+    # model's memory guess stays on the state for evaluation and is
+    # not drawn.
     source_lean = components.evidence_lean_html(model)
     if source_lean:
         st.markdown(source_lean, unsafe_allow_html=True)
-    lean = components.lean_html(model)
-    if lean:
-        st.markdown(lean, unsafe_allow_html=True)
     seen = components.seen_html(model)
     if seen:
         st.markdown(seen, unsafe_allow_html=True)
     if (model.get("report_card") or {}).get("human_edited"):
         st.caption("The explanation is the original automated analysis. The revised correction records the reviewer’s conclusion.")
-    explanation = components.explanation_html(model.get("explanation", ""), ids, href_for)
+    # Chips are #ev-E1 anchors. A query link would open a new session.
+    explanation = components.explanation_html(model.get("explanation", ""), ids)
     if explanation:
         st.markdown(components.eyebrow("Explanation"), unsafe_allow_html=True)
         st.markdown(explanation, unsafe_allow_html=True)
@@ -682,6 +674,7 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
         )
         # None means the widget has not answered yet. An empty list is
         # a reader who turned every pill off, and that should hide rows.
+        # Both pills filter this evidence list. They are not a chart control.
         if stance_pick is None:
             stance_pick = list(_STANCES)
         else:
@@ -691,23 +684,6 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
         else:
             tier_pick = list(tier_pick)
         shown = _filter_rows(rows, stance_pick, tier_pick, highlight)
-        frame = components.stance_tier_rows(shown)
-        if frame:
-            chart = (
-                alt.Chart(pd.DataFrame(frame))
-                .mark_bar()
-                .encode(
-                    x=alt.X("stance:N", sort=["supports", "refutes", "neutral"], title="Stance"),
-                    y=alt.Y("groups:Q", title="Independent groups"),
-                    color=alt.Color(
-                        "tier:N",
-                        scale=alt.Scale(domain=_TIER_RANGE, range=_TIER_COLORS),
-                        title="Tier",
-                    ),
-                )
-                .properties(height=220)
-            )
-            st.altair_chart(_dark(chart), width="stretch", theme=None)
         st.markdown(
             components.evidence_html(
                 shown,
@@ -718,8 +694,9 @@ def _render_card(model: dict, *, fixture: str, highlight: str) -> None:
         )
     else:
         st.caption("No evidence rows.")
-    st.markdown(components.eyebrow("Warning signs"), unsafe_allow_html=True)
-    st.markdown(components.flags_html(model.get("red_flags") or []), unsafe_allow_html=True)
+    signs = components.warning_signs_html(model)
+    if signs:
+        st.markdown(signs, unsafe_allow_html=True)
     true_version = str(model.get("true_version") or "").strip()
     found = str(model.get("what_we_found") or "").strip()
     if true_version:
@@ -809,7 +786,6 @@ def _interrupt_model(saved: dict) -> dict:
 
 def _page_check(fixture: str) -> None:
     _apply_example()
-    highlight = _query_value("cite")
     st.markdown(components.hero_html() + components.marquee_html(config.DOMAINS), unsafe_allow_html=True)
     st.markdown(components.eyebrow("Check a forward"), unsafe_allow_html=True)
     with st.container(border=True):
@@ -895,7 +871,7 @@ def _page_check(fixture: str) -> None:
         _show_replay()
         return
     if fixture:
-        _show_fixture(fixture, highlight)
+        _show_fixture(fixture)
         return
     saved = st.session_state.get("check_view")
     if not saved:
@@ -914,7 +890,7 @@ def _page_check(fixture: str) -> None:
         model = _interrupt_model(saved)
     else:
         model = components.view_model(saved.get("state") or {}, saved.get("result") or {})
-    _render_card(model, fixture="", highlight=highlight)
+    _render_card(model)
 
 
 def _submit_check(mode: str, uploaded) -> None:
@@ -971,7 +947,7 @@ def _show_replay() -> None:
     )
 
 
-def _show_fixture(name: str, highlight: str) -> None:
+def _show_fixture(name: str) -> None:
     try:
         payload = components.load_fixture(name)
     except (OSError, ValueError):
@@ -985,7 +961,7 @@ def _show_fixture(name: str, highlight: str) -> None:
         unsafe_allow_html=True,
     )
     model = components.view_model(payload)
-    _render_card(model, fixture=name, highlight=highlight)
+    _render_card(model)
 
 
 def _evidence_count(row: dict) -> int | None:
@@ -1052,8 +1028,12 @@ def _page_review() -> None:
         st.info("All caught up. No cases are waiting for review.")
         return
     by_id = {str(row["thread_id"]): row for row in rows}
-    thread_id = st.selectbox("Choose a case", list(by_id),
-                            format_func=lambda ident: f"{by_id[ident].get('priority') or 'Normal'} · {by_id[ident].get('claim') or ident}")
+    levels = _queue_levels(rows)
+    thread_id = st.selectbox(
+        "Choose a case",
+        list(by_id),
+        format_func=lambda ident: components.queue_case_label(by_id[ident], levels.get(ident, "")),
+    )
     card = _get_card(thread_id)
     if not card or not card.get("review_revision"):
         st.error("This case could not be loaded safely. Reload before reviewing.")
@@ -1157,7 +1137,7 @@ def _page_history() -> None:
         return
     st.markdown(components.eyebrow("Card"), unsafe_allow_html=True)
     model = components.view_model(card, card.get("result") if isinstance(card.get("result"), dict) else card)
-    _render_card(model, fixture="", highlight="")
+    _render_card(model)
     if card.get("review_history"):
         from app.review_desk import review_history
 
@@ -1227,12 +1207,38 @@ def _page_how() -> None:
     st.markdown(components.how_it_works_html(), unsafe_allow_html=True)
 
 
+# Keys become the st-key-nav_* classes theme.py paints as the old pill tabs.
+_NAV = (
+    ("check", "Check", "nav_check"),
+    ("review", "Review queue", "nav_review"),
+    ("history", "History", "nav_history"),
+    ("how", "How it works", "nav_how"),
+)
+
+
 def _chrome(fixture: str) -> None:
+    """Utility line plus the page tabs.
+
+    The tabs are buttons, not <a href="?page=">. Streamlit opens a
+    markdown link in a new tab, and that tab is a new session, so the
+    result card disappears. A button writes ?page= on this session and
+    reruns. Setting only "page" leaves "fixture" in place when a
+    recorded card put it there. The first paint still reads ?page= from
+    the address, so a deep link such as ?page=history works before any
+    click. A fixture URL does not ask the queue for a badge count.
+    """
     pending = 0 if fixture else _pending_count()
-    st.markdown(
-        components.utility_html() + components.tabs_html(_page(), pending, fixture),
-        unsafe_allow_html=True,
-    )
+    st.markdown(components.utility_html(), unsafe_allow_html=True)
+    current = _page()
+    columns = st.columns(len(_NAV), gap="small")
+    for column, (page, label, key) in zip(columns, _NAV):
+        shown = components.review_nav_label(pending) if page == "review" else label
+        # Primary is the selected tab. theme.py maps that kind to .fl-tab.is-on.
+        kind = "primary" if page == current else "secondary"
+        with column:
+            if st.button(shown, key=key, type=kind, width="content"):
+                st.query_params["page"] = page
+                st.rerun()
 
 
 def main() -> None:

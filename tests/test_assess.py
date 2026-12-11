@@ -452,7 +452,7 @@ def test_empty_explanation_uses_the_evidence_template():
     assert out["correction_message"]
 
 
-def test_llm_failure_uses_the_template():
+def test_llm_failure_withholds_the_verdict():
     state = _ready(
         [_refutes(1, "a.com", 1, quote="The claim is false."), _refutes(2, "b.com", 2)],
         [_claim("A1", "A cure claim.", core=True)],
@@ -463,12 +463,36 @@ def test_llm_failure_uses_the_template():
 
     set_fake(fake)
     out = assess(state)
-    assert "[E1]" in out["explanation"]
-    assert "The claim is false." in out["explanation"]
     assert any("assess call failed" in note for note in out["assess_notes"])
-    # False needs the model to say entirely_false. A failed call did not
-    # say it, so the harsher label is not assumed.
-    assert out["verdict"] == "Misleading"
+    # A failed call did not name a refute_kind. That must not become
+    # Misleading, and it must not become False either.
+    assert out["verdict"] == "Unverifiable"
+    assert out["verdict"] not in {"False", "Misleading", "True"}
+    assert "Assessment step failed (API error), verdict withheld" in out["gate_reasons"]
+    assert all(item["refute_kind"] is None for item in out["atomic_results"])
+
+
+def test_assess_503_is_unverifiable_and_not_cached(monkeypatch, tmp_path):
+    """A 503 that has finished its retries is not stored as a draft."""
+    monkeypatch.setattr(config, "LLM_CACHE", True)
+    monkeypatch.setattr(config, "LLM_CACHE_DIR", tmp_path / "llm")
+    state = _ready(
+        [_refutes(1, "a.com", 1, quote="The claim is false."), _refutes(2, "b.com", 2)],
+        [_claim("A1", "A cure claim.", core=True)],
+    )
+
+    def fake(prompt, schema, images):
+        # call_structured surfaces a 503 that survived the backoff as
+        # LLMError. The fake is that already-retried failure.
+        raise LLMError("assess", "503 UNAVAILABLE")
+
+    set_fake(fake)
+    out = assess(state)
+    assert out["verdict"] == "Unverifiable"
+    assert "Assessment step failed (API error), verdict withheld" in out["gate_reasons"]
+    cache = tmp_path / "llm"
+    written = list(cache.rglob("*")) if cache.exists() else []
+    assert written == []
 
 
 def test_reuse_prior_does_not_call_the_model():

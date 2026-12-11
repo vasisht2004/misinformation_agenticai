@@ -18,14 +18,23 @@ this box already ran.
 
 The encoder is BGE-M3, the same model as the memory. It embeds text. It
 is not a language-model call, and it is loaded once per process.
+
+A stance or repair label is also stored per passage. The prompt cache
+keys the whole batch, so one extra page is a different prompt and
+Gemini can answer a page it has already seen the other way. The
+per-passage file is what makes the second run repeat the first.
 """
 
 from __future__ import annotations
 
 import csv
+import hashlib
+import json
 import logging
+import os
 import re
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -494,6 +503,9 @@ def _investigate_once(state: dict) -> dict:
             except LLMError as exc:
                 # The day's quota is spent. Another search or a top-up would
                 # only fail the same way, so the caller stops the run here.
+                # Any other API error is not a label: judge_stance writes
+                # a saved label only after a successful call, and this
+                # branch never reaches apply_stance.
                 if isinstance(exc, LLMQuotaError):
                     raise
                 notes.append(str(exc))
@@ -953,12 +965,163 @@ def _atomic_text(state: dict) -> str:
     return "\n".join(lines)
 
 
-def judge_stance(state: dict, passages: list[Passage]) -> StanceBatch | AtomicStanceBatch:
-    """One call for the whole claim. The prompt file holds the rules.
+def _label_cache_dir() -> Path:
+    """Where one passage's label is stored. Not the prompt cache.
 
-    Two or three atomic claims are judged in that same call, one label
-    per passage per claim. One claim, or none, keeps the original schema
-    so the JSON shape does not change.
+    cache/llm names a file by the whole prompt. A label file there would
+    be a second meaning for the same kind of name, and a reader could
+    pick up the wrong JSON. This directory sits beside it. Tests point
+    LABEL_CACHE_DIR at a temp folder so a fake label never lands in data/.
+    """
+    override = os.environ.get("LABEL_CACHE_DIR", "").strip()
+    if override:
+        return Path(override)
+    return config.DATA_DIR / "cache" / "label"
+
+
+def _claim_key(state: dict) -> str:
+    """The claim text the label is about, folded the same way as a query.
+
+    A trailing period is not a different claim. The stance prompt already
+    drops it. The label file has to use that same string, or the second
+    run looks like a new claim and asks Gemini again.
+    """
+    return normalise_query_text(_claim_text(state)) or "(none)"
+
+
+def _label_passage_key(passage: Passage) -> str:
+    """The page, not its rank in this batch.
+
+    P1 is whoever sorted first. The next search can number a different
+    page P1, and the label would stick to the wrong one. The URL is the
+    page. A passage with no URL falls back to the id it was given.
+    """
+    url = canonical_url(passage.url or "")
+    if url:
+        return url
+    return str(passage.passage_id or "")
+
+
+def _label_cache_path(kind: str, claim: str, passage: Passage, atomic_id: str) -> tuple[Path, dict]:
+    """Path and the fields that went into it.
+
+    The hash is claim + atomic id + page + the passage text. The text
+    hash is the window: two windows of one URL are not one label. The
+    atomic id is in the key because one page can refute one sentence
+    and say nothing about the other. The file name is not a prompt hash,
+    and nothing here is written under cache/llm.
+    """
+    text = passage.text if isinstance(passage.text, str) else str(passage.text or "")
+    text_hash = hashlib.sha256(text.encode("utf-8")).hexdigest()
+    aid = " ".join(str(atomic_id or "A1").split()) or "A1"
+    identity = {
+        "kind": kind,
+        "claim": normalise_query_text(claim) or "",
+        "atomic_id": aid,
+        "passage": _label_passage_key(passage),
+        "text_hash": text_hash,
+    }
+    raw = "\n".join(
+        [identity["kind"], identity["claim"], identity["atomic_id"], identity["passage"], identity["text_hash"]]
+    )
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    return _label_cache_dir() / kind / f"{digest}.json", identity
+
+
+def _read_saved_label(kind: str, claim: str, passage: Passage, atomic_id: str) -> dict | None:
+    """The stored stance, quote, and reason. None when this page is new."""
+    path, identity = _label_cache_path(kind, claim, passage, atomic_id)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return None
+    if not isinstance(payload, dict) or payload.get("key") != identity:
+        return None
+    stance = payload.get("stance")
+    if stance not in {"supports", "refutes", "neutral"}:
+        return None
+    return {
+        "stance": stance,
+        "quote": str(payload.get("quote") or ""),
+        "reason": str(payload.get("reason") or ""),
+    }
+
+
+def _write_saved_label(
+    kind: str,
+    claim: str,
+    passage: Passage,
+    atomic_id: str,
+    stance: str,
+    quote: str,
+    reason: str,
+) -> None:
+    """Save a label Gemini just returned. Leave an existing file alone.
+
+    The first answer for this claim and this window is the one later
+    runs repeat. Writing again would let a different batch replace it,
+    which is the flake this file exists to stop. A corrupt file is not
+    an answer, so that one is replaced. The bytes go to a temp file
+    first so a crash cannot leave a half-written label that the next
+    run would trust.
+    """
+    if stance not in {"supports", "refutes", "neutral"}:
+        return
+    if _read_saved_label(kind, claim, passage, atomic_id) is not None:
+        return
+    path, identity = _label_cache_path(kind, claim, passage, atomic_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = {
+        "key": identity,
+        "stance": stance,
+        "quote": quote or "",
+        "reason": " ".join(str(reason or "").split()[:20]),
+    }
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(body, ensure_ascii=False), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _stance_targets(state: dict, passages: list[Passage]) -> list[tuple[Passage, str]]:
+    """One (passage, atomic id) for every label this call is supposed to return."""
+    items = _atomic_items(state)
+    if len(items) >= 2:
+        return [(passage, item["id"]) for passage in passages for item in items]
+    return [(passage, "A1") for passage in passages]
+
+
+def _saved_stance(passage_id: str, atomic_id: str, saved: dict, multi: bool):
+    """A cached label, wearing this batch's passage id.
+
+    The id in the file would be whatever rank the page had last time.
+    apply_stance looks up the id on the passage it holds now.
+    """
+    if multi:
+        return AtomicStanceJudgement(
+            passage_id=passage_id,
+            atomic_id=atomic_id,
+            stance=saved["stance"],
+            quote=saved["quote"],
+            reason=saved["reason"],
+        )
+    return StanceJudgement(
+        passage_id=passage_id,
+        stance=saved["stance"],
+        quote=saved["quote"],
+        reason=saved["reason"],
+    )
+
+
+def _render_stance_prompt(state: dict, passages: list[Passage]) -> tuple[str, bool]:
+    """The stance prompt for these passages. The file holds the rules.
+
+    The multi-claim paragraph is added only when this claim splits.
+    A one-claim call does not get it, so its schema stays the old one.
+    The paragraph lists every atomic id, including ones whose page was
+    already labelled: the rules still apply to each sentence, and the
+    passages block is the only part that shrinks.
     """
     items = _atomic_items(state)
     multi = len(items) >= 2
@@ -976,7 +1139,6 @@ def judge_stance(state: dict, passages: list[Passage]) -> StanceBatch | AtomicSt
         .replace("__ATOMIC__", _atomic_text(state) or "(none)")
         .replace("__PASSAGES__", "\n\n".join(blocks))
     )
-    schema = StanceBatch
     if multi:
         # The file already holds every v9 rule, including the myth list.
         # This paragraph only tells the model to apply that same text once
@@ -992,13 +1154,82 @@ def judge_stance(state: dict, passages: list[Passage]) -> StanceBatch | AtomicSt
             "rule. A passage may support one and be neutral about another. "
             "Do not require it to confirm the other atomic claims.\n"
         )
-        schema = AtomicStanceBatch
-    return call_structured(
-        prompt,
-        schema,
-        purpose="stance",
-        prompt_version="stance_v9",
-    )
+    return prompt, multi
+
+
+def judge_stance(state: dict, passages: list[Passage]) -> StanceBatch | AtomicStanceBatch:
+    """One call for the passages this claim has not already labelled.
+
+    Two or three atomic claims are judged in that same call, one label
+    per passage per claim. One claim, or none, keeps the original schema
+    so the JSON shape does not change. A page already in the label cache
+    is not sent: its saved stance, quote, and reason are returned with
+    this batch's passage id. Temperature is 0 so a page that does have
+    to be asked does not wander between runs. The quote check still
+    lives in apply_stance. This function only recalls what the model said.
+    """
+    prompt_text, multi = _render_stance_prompt(state, passages)
+    schema = AtomicStanceBatch if multi else StanceBatch
+    claim = _claim_key(state)
+    targets = _stance_targets(state, passages)
+    saved: dict[tuple[str, str], dict] = {}
+    missing: list[Passage] = []
+    seen: set[str] = set()
+    for passage, aid in targets:
+        found = _read_saved_label("stance", claim, passage, aid)
+        if found is None:
+            if passage.passage_id not in seen:
+                missing.append(passage)
+                seen.add(passage.passage_id)
+            continue
+        saved[(passage.passage_id, aid)] = found
+    fresh: list = []
+    # An empty list still goes to the model, as it did before the cache.
+    # A non-empty list whose every page is already labelled does not.
+    if missing or not passages:
+        send = missing if passages else passages
+        # A full miss keeps the prompt just rendered, so the bytes match
+        # the call this box made before the per-passage cache existed.
+        # A partial batch is only the pages Gemini has not labelled.
+        same = [passage.passage_id for passage in send] == [passage.passage_id for passage in passages]
+        prompt = prompt_text if same else _render_stance_prompt(state, send)[0]
+        batch = call_structured(
+            prompt,
+            schema,
+            purpose="stance",
+            prompt_version="stance_v9",
+            temperature=0.0,
+        )
+        asked = {passage.passage_id: passage for passage in send}
+        for item in batch.judgements:
+            aid = "A1"
+            if multi:
+                aid = " ".join(str(getattr(item, "atomic_id", "") or "").split()) or "A1"
+            passage = asked.get(item.passage_id)
+            if passage is None or (item.passage_id, aid) in saved:
+                # A page we did not send, or one we already stored.
+                # The stored label wins. This answer is not written.
+                continue
+            _write_saved_label("stance", claim, passage, aid, item.stance, item.quote or "", item.reason or "")
+            fresh.append(item)
+    judgements = []
+    held = set()
+    for passage, aid in targets:
+        hit = saved.get((passage.passage_id, aid))
+        if hit is None:
+            continue
+        judgements.append(_saved_stance(passage.passage_id, aid, hit, multi))
+        held.add((passage.passage_id, aid))
+    for item in fresh:
+        aid = "A1"
+        if multi:
+            aid = " ".join(str(getattr(item, "atomic_id", "") or "").split()) or "A1"
+        key = (item.passage_id, aid)
+        if key in held:
+            continue
+        judgements.append(item)
+        held.add(key)
+    return schema(judgements=judgements)
 
 
 def apply_stance(
@@ -1087,18 +1318,30 @@ def _judge_passage(claim: str, passage: Passage, judgement, claim_date) -> tuple
 def _quote_in_passage(quote: str, passage: str) -> bool:
     """True when the quote's words appear in the passage.
 
-    Straight, curly, single, and double quotes are the same mark. The
-    model copies the words and swaps the marks. That is still the
-    sentence on the page, so the row is not thrown away.
+    Both sides are normalised first. A curly quote, a double space, a
+    capital, or a trailing ellipsis the model added is still the
+    sentence on the page. A quote that is not those words is not.
     """
-    needle = _loose_quotes(_flat_quotes(quote))
+    needle = _normalise_quote(quote)
     if not needle:
         return False
-    return needle in _loose_quotes(_flat_quotes(passage))
+    return needle in _normalise_quote(passage)
 
 
-def _loose_quotes(text: str) -> str:
-    return " ".join(text.replace('"', " ").replace("'", " ").split())
+def _normalise_quote(text: str) -> str:
+    """NFKC, straight quotes, one space, lower case, no trailing ellipsis.
+
+    Quote marks are dropped after they are straightened, so "cure" and
+    “cure” are the same word. The ellipsis is only stripped at the end:
+    three dots in the middle of a sentence are still part of the quote.
+    """
+    raw = unicodedata.normalize("NFKC", text or "")
+    raw = raw.translate(_QUOTE_MARKS)
+    raw = raw.replace("\u2026", "...")
+    raw = " ".join(raw.split())
+    raw = re.sub(r"(?:\s*\.\.\.)+$", "", raw).strip()
+    raw = raw.replace('"', " ").replace("'", " ")
+    return " ".join(raw.casefold().split())
 
 
 def _flat_quotes(text: str) -> str:
@@ -1680,59 +1923,114 @@ def _mark_reason_mismatches(labelled: list[dict]) -> None:
         )
 
 
+def _apply_repair_label(row: dict, stance: str, quote: str, reason: str) -> int:
+    """Write one repair label. A quote that is not on the page does not count.
+
+    Supports and refutes need the quote in the passage. Anything else
+    leaves the row at the neutral stance already stored. A neutral
+    answer, or the same stance the row already has, is not a change.
+    The date window is the caller's job, after every row has been through
+    here, so a repaired refute about another Monday is still cleared.
+    """
+    passage = row.get("passage")
+    if not isinstance(passage, Passage):
+        return 0
+    if stance in {"supports", "refutes"} and not _quote_in_passage(quote, passage.text):
+        # The words are not on the page, so this is not evidence.
+        # The row stays the neutral stance came back with.
+        row["quote_unverified"] = True
+        return 1
+    if stance == "neutral" or stance == row.get("stance"):
+        return 0
+    row["stance"] = stance
+    row["quote"] = quote
+    row["reason"] = reason or row.get("reason") or ""
+    row["repaired_from"] = "neutral"
+    row["quote_unverified"] = False
+    return 0
+
+
 def _repair_mismatches(state: dict, labelled: list[dict]) -> tuple[int, str]:
     """One call for neutrals whose reason already refutes. Returns failures and a note.
 
-    No mismatched row means no call. At most twenty rows go in, core
-    claims first, because the verdict follows the core and the prompt
-    must stay one claim. A quote that is not in the passage leaves the
-    row neutral: the repair did not land. The caller runs the date
-    window after this, so a repaired row about another date is still
-    cleared. A model error keeps the stance labels. A quota error
-    propagates, the same way a stance quota does.
+    No mismatched row means no call. A row whose repair is already stored
+    is filled from that file and is not put in the prompt: a different
+    neighbour must not make Gemini reread a page it has already judged.
+    What remains is one call, at most twenty rows, core claims first.
+    Every label the model returns is saved, including a neutral, before
+    the quote check decides whether the row may move. A quote that is
+    not in the passage leaves the row neutral. Temperature is 0. A model
+    error keeps the stance labels, except rows already stored, which are
+    still applied. A quota error propagates before any row changes, the
+    same way a stance quota does.
     """
     _mark_reason_mismatches(labelled)
     queued = _repair_queue(state, labelled)
     if not queued:
         return 0, ""
-    prompt = _REPAIR_PATH.read_text(encoding="utf-8").replace("__ROWS__", _repair_block(state, queued))
-    try:
-        batch = call_structured(
-            prompt,
-            RepairBatch,
-            purpose="stance_repair",
-            prompt_version="repair_v1",
-        )
-    except LLMError as exc:
-        if isinstance(exc, LLMQuotaError):
-            raise
-        return 0, str(exc)
-    by_key = {(item.passage_id, item.atomic_id): item for item in batch.judgements}
-    unverified = 0
+    claim = _claim_key(state)
+    pending: list[dict] = []
+    cached: list[tuple[dict, dict]] = []
     for row in queued:
         passage = row.get("passage")
-        if not isinstance(passage, Passage):
-            continue
         aid = str(row.get("atomic_id") or "A1")
-        judgement = by_key.get((passage.passage_id, aid))
-        if judgement is None:
-            continue
-        stance = judgement.stance
-        quote = judgement.quote or ""
-        if stance in {"supports", "refutes"} and not _quote_in_passage(quote, passage.text):
-            # The words are not on the page, so this is not evidence.
-            # The row stays the neutral stance came back with.
-            row["quote_unverified"] = True
-            unverified += 1
-            continue
-        if stance == "neutral" or stance == row.get("stance"):
-            continue
-        row["stance"] = stance
-        row["quote"] = quote
-        row["reason"] = judgement.reason or row.get("reason") or ""
-        row["repaired_from"] = "neutral"
-        row["quote_unverified"] = False
-    return unverified, ""
+        saved = None
+        if isinstance(passage, Passage):
+            saved = _read_saved_label("repair", claim, passage, aid)
+        if saved is None:
+            pending.append(row)
+        else:
+            cached.append((row, saved))
+    note = ""
+    fresh: list[tuple[dict, str, str, str]] = []
+    if pending:
+        prompt = _REPAIR_PATH.read_text(encoding="utf-8").replace(
+            "__ROWS__", _repair_block(state, pending)
+        )
+        try:
+            batch = call_structured(
+                prompt,
+                RepairBatch,
+                purpose="stance_repair",
+                prompt_version="repair_v1",
+                temperature=0.0,
+            )
+        except LLMError as exc:
+            if isinstance(exc, LLMQuotaError):
+                raise
+            # An API error is not a stance. Nothing is written to the
+            # label cache, and the row stays the neutral it arrived as.
+            note = str(exc)
+            batch = None
+        if batch is not None:
+            by_key = {(item.passage_id, item.atomic_id): item for item in batch.judgements}
+            for row in pending:
+                passage = row.get("passage")
+                if not isinstance(passage, Passage):
+                    continue
+                aid = str(row.get("atomic_id") or "A1")
+                judgement = by_key.get((passage.passage_id, aid))
+                if judgement is None:
+                    continue
+                # Save the model's words even when the quote check will
+                # refuse them. The next batch must repeat this answer,
+                # not ask again and get a different one.
+                _write_saved_label(
+                    "repair",
+                    claim,
+                    passage,
+                    aid,
+                    judgement.stance,
+                    judgement.quote or "",
+                    judgement.reason or "",
+                )
+                fresh.append((row, judgement.stance, judgement.quote or "", judgement.reason or ""))
+    unverified = 0
+    for row, stance, quote, reason in fresh:
+        unverified += _apply_repair_label(row, stance, quote, reason)
+    for row, saved in cached:
+        unverified += _apply_repair_label(row, saved["stance"], saved["quote"], saved["reason"])
+    return unverified, note
 
 
 def _repair_queue(state: dict, labelled: list[dict]) -> list[dict]:

@@ -54,7 +54,8 @@ def test_garlic_forward_signals_and_clean_text(tmp_path):
     assert "breaking" in signals["urgency_words"]
     assert signals["share_request"] is True
     assert signals["forwarded_label"] == "Forwarded as received"
-    assert "AIIMS" in signals["authority_mentions"]
+    # AIIMS is a named hospital. A named office is not a warning sign.
+    assert "AIIMS" not in signals["authority_mentions"]
     assert "hiding" in signals["conspiracy_phrases"]
     assert "confirmed" in signals["certainty_words"]
     assert "cures" in signals["certainty_words"]
@@ -175,12 +176,12 @@ def test_rupee_and_numbers_survive_cleaning(tmp_path):
     assert "31" in out["text"] and "2026" in out["text"]
     assert "₹500" in out["match_text"]
     assert "rbi" in out["match_text"]
-    assert "RBI" in out["style_signals"]["authority_mentions"]
+    assert "RBI" not in out["style_signals"]["authority_mentions"]
 
 
 def test_authority_next_to_a_link_is_not_a_bare_mention(tmp_path):
-    # A name with a URL beside it is a citation. The warning is the name
-    # standing alone. WHO in lowercase is the English word, not the body.
+    # A named office is not a warning sign, with or without a link beside
+    # it. WHO in lowercase is the English word, not the body.
     linked = ingest(
         "AIIMS published the note at https://www.aiims.edu/garlic-note and "
         "doctors there rejected the diabetes claim in writing yesterday.",
@@ -583,7 +584,7 @@ def test_sample_rbi_forward_matches_the_fixture_hash(tmp_path):
         "invalid from 1 december"
     )
     assert out["style_signals"]["share_request"] is True
-    assert out["style_signals"]["authority_mentions"] == ["RBI"]
+    assert out["style_signals"]["authority_mentions"] == []
     # RBI is three capitals. The old ratio, 0.0602, counted them.
     assert out["style_signals"]["caps_ratio"] == _caps_ratio(raw)
     assert out["style_signals"]["caps_ratio"] < 0.0602

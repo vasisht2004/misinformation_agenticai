@@ -85,6 +85,12 @@ _CORRECTION = {
 # shows, so a test and the UI cannot drift onto a different sentence.
 _CHECK_FAILED = "Checking failed partway through — please run this check again."
 
+# The assess call itself failed after its retries. This is not a thin
+# table and it is not a verdict. The card says Unverifiable, and this
+# sentence is the gate reason. It is not written into the model cache:
+# a failed call has no draft to store, and a later run must ask again.
+ASSESS_API_FAILURE = "Assessment step failed (API error), verdict withheld"
+
 
 class _AtomicDraft(BaseModel):
     """One atomic claim, as the model drafted it. Not a verdict."""
@@ -196,6 +202,11 @@ def assess(state: dict) -> dict:
 
     evidence = [row for row in (state.get("evidence") or []) if isinstance(row, dict)]
     draft = _draft(state, evidence, notes)
+    # A 503 that survived the retries is not a missing refute_kind. The
+    # template path would call a refuted core Misleading. That is a
+    # verdict the model did not give, so the card withholds it.
+    if any(note.startswith("The assess call failed") for note in notes):
+        return _assess_api_failure(state, notes)
     explanations, kinds = _per_atomic(state, evidence, draft, notes)
     # refute_kind describes a refutation. On a claim the gate did not
     # call refuted, that field is the model picking a verdict the table
@@ -274,6 +285,46 @@ def assess(state: dict) -> dict:
     )
     if extra_flags is not None:
         packed["red_flags"] = extra_flags
+    return packed
+
+
+def _assess_api_failure(state: dict, notes: list[str]) -> dict:
+    """Unverifiable, with the failure named. No False, Misleading, or True.
+
+    The model did not return a draft, so nothing is written to the LLM
+    cache. The sentence is added to the gate reasons the card already
+    shows. Image memory must not store this as a verdict to reuse: the
+    next copy of the file should be checked again, not told that an
+    API error decided it.
+    """
+    notes.append("The verdict is withheld because the assess call failed.")
+    reasons = [str(item) for item in (state.get("gate_reasons") or []) if str(item).strip()]
+    if ASSESS_API_FAILURE not in reasons:
+        reasons.append(ASSESS_API_FAILURE)
+    core = _core_id(state)
+    packed = _pack(
+        verdict="Unverifiable",
+        confidence=_confidence(state, "Unverifiable", core, _core_status(state)),
+        explanation=ASSESS_API_FAILURE,
+        true_version="",
+        correction=ASSESS_API_FAILURE,
+        what_we_found="",
+        caveats=[],
+        citations=[],
+        atomic_results=[
+            {
+                "atomic_id": aid,
+                "explanation": ASSESS_API_FAILURE,
+                "refute_kind": None,
+                "citations": [],
+            }
+            for aid in _atomic_ids(state)
+        ],
+        notes=notes,
+        needs_human=True,
+        unverifiable_reason="assess_api_error",
+    )
+    packed["gate_reasons"] = reasons
     return packed
 
 
@@ -550,7 +601,9 @@ def _draft(state: dict, evidence: list[dict], notes: list[str]) -> _Draft | None
 
     No rows: the model would have nothing it is allowed to say, and the
     citation guard would drop whatever it invented. Skip the call.
-    A quota error propagates. Any other model failure becomes the template.
+    A quota error propagates. Any other model failure is not a draft and
+    is not cached: the caller withholds the verdict instead of filling
+    the card from the rows.
     """
     if not evidence:
         notes.append("No evidence rows, so the assess model was not called.")
