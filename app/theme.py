@@ -273,6 +273,23 @@ a {{
 .fl-priority.high {{ border-color: #E05A47; color: #E05A47; }}
 .fl-priority.medium {{ border-color: #E8A33D; color: #E8A33D; }}
 .fl-priority.low {{ border-color: #A7B0C2; color: #A7B0C2; }}
+.fl-warn {{ margin: 0.75rem 0 0; }}
+.fl-warn-pill {{
+  display: inline-block;
+  border-radius: 999px;
+  padding: 0.15rem 0.7rem;
+  border: 1px solid #A7B0C2;
+  color: #A7B0C2;
+  font-size: 0.9rem;
+}}
+.fl-warn-pill.high {{ border-color: #E05A47; color: #E05A47; }}
+.fl-warn-pill.medium {{ border-color: #E8A33D; color: #E8A33D; }}
+.fl-warn-pill.low {{ border-color: #A7B0C2; color: #A7B0C2; }}
+.fl-warn-reasons {{ margin: 0.4rem 0 0; padding-left: 1.15rem; }}
+.fl-warn-reasons li {{ margin: 0.15rem 0; }}
+.fl-warn-more {{ margin-top: 0.45rem; }}
+.fl-warn-more summary {{ cursor: pointer; color: #F2F0EA; }}
+.fl-warn-foot {{ color: #A7B0C2; font-size: 0.85rem; margin: 0.45rem 0 0; }}
 .fl-claim {{
   font-size: 1.15rem;
   margin: 0.8rem 0 0;
@@ -520,28 +537,6 @@ a {{
   color: #F2F0EA;
   font-weight: 600;
 }}
-.fl-lean {{
-  border: 1px dashed #F2F0EA44;
-  border-radius: 10px;
-  padding: 0.75rem 0.9rem;
-  margin-top: 0.8rem;
-  color: #A7B0C2;
-  background: transparent;
-}}
-.fl-lean strong {{
-  color: #A7B0C2;
-  font-weight: 600;
-  font-size: 0.92rem;
-}}
-.fl-lean .fl-lean-label {{
-  color: #7C8AA5;
-  font-size: 1.05rem;
-  margin: 0.25rem 0;
-}}
-.fl-lean p {{
-  margin: 0.15rem 0;
-  font-size: 0.88rem;
-}}
 
 .fl-seen {{
   background: #0F1B36;
@@ -594,9 +589,13 @@ a {{
   overflow: hidden;
 }}
 .fl-ev:hover {{ transform: translateY(-2px); }}
-.fl-ev.is-hot {{
+.fl-ev.is-hot,
+.fl-ev:target,
+.fl-seen:target,
+#ev-E1:target {{
   border-color: #E05A47;
   box-shadow: 0 0 0 1px #E05A47;
+  scroll-margin-top: 1rem;
 }}
 .fl-bar.refutes {{ background: #E05A47; }}
 .fl-bar.supports {{ background: #3FB27F; }}
@@ -772,6 +771,92 @@ button[data-testid="stBaseButton-secondary"]:hover {{
   border-color: #F2F0EA !important;
   transform: translateY(-1px);
 }}
+
+/* Page tabs are st.button rows, keyed nav_check / nav_review / nav_history / nav_how.
+   The st-key-* class is the only hook Streamlit gives us. These rules
+   repeat .fl-tab and .fl-tab.is-on, with !important, because the generic
+   button rules above also use !important and would otherwise win.
+   Primary is the selected page. A markdown <a href="?page="> is not used:
+   Streamlit opens that in a new tab and the session (and the card) is lost.
+   The review count is a :red-badge span inside the button label. It takes
+   the .fl-badge colours, and the inverse colours when that tab is selected. */
+[data-testid="stHorizontalBlock"]:has(.st-key-nav_check) {{
+  flex-wrap: wrap;
+  gap: 0.45rem !important;
+  align-items: center;
+  margin: 0.2rem 0 1.1rem;
+}}
+[data-testid="stHorizontalBlock"]:has(.st-key-nav_check) [data-testid="stColumn"] {{
+  width: auto !important;
+  flex: 0 0 auto !important;
+  min-width: 0 !important;
+}}
+.st-key-nav_check button,
+.st-key-nav_review button,
+.st-key-nav_history button,
+.st-key-nav_how button {{
+  width: auto !important;
+  min-height: 0 !important;
+  height: auto !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  gap: 0.4rem !important;
+  color: #F2F0EA !important;
+  border: 1px solid #F2F0EA44 !important;
+  border-radius: 999px !important;
+  padding: 0.38rem 0.9rem !important;
+  font-size: 0.92rem !important;
+  font-weight: 400 !important;
+  line-height: 1.2 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}}
+.st-key-nav_check button p,
+.st-key-nav_review button p,
+.st-key-nav_history button p,
+.st-key-nav_how button p {{
+  margin: 0 !important;
+  font-size: 0.92rem !important;
+}}
+.st-key-nav_check button:hover,
+.st-key-nav_review button:hover,
+.st-key-nav_history button:hover,
+.st-key-nav_how button:hover {{
+  border-color: #E05A47 !important;
+  background: transparent !important;
+  color: #F2F0EA !important;
+  transform: translateY(-1px);
+}}
+.st-key-nav_check button[data-testid="stBaseButton-primary"],
+.st-key-nav_review button[data-testid="stBaseButton-primary"],
+.st-key-nav_history button[data-testid="stBaseButton-primary"],
+.st-key-nav_how button[data-testid="stBaseButton-primary"] {{
+  background: #B8352A !important;
+  border-color: #B8352A !important;
+  color: #F2F0EA !important;
+}}
+.st-key-nav_check button[data-testid="stBaseButton-primary"]:hover,
+.st-key-nav_review button[data-testid="stBaseButton-primary"]:hover,
+.st-key-nav_history button[data-testid="stBaseButton-primary"]:hover,
+.st-key-nav_how button[data-testid="stBaseButton-primary"]:hover {{
+  background: #B8352A !important;
+  border-color: #E05A47 !important;
+  color: #F2F0EA !important;
+}}
+.st-key-nav_review .stMarkdownBadge {{
+  background: #E05A47 !important;
+  color: #0A0B0E !important;
+  border-radius: 999px !important;
+  font-size: 0.72rem !important;
+  font-weight: 600 !important;
+  padding: 0.05rem 0.4rem !important;
+  min-width: 1.1rem;
+  text-align: center;
+}}
+.st-key-nav_review button[data-testid="stBaseButton-primary"] .stMarkdownBadge {{
+  background: #F2F0EA !important;
+  color: #B8352A !important;
+}}
 [data-testid="stTextArea"] textarea,
 [data-testid="stTextInput"] input {{
   background: #0A0B0E !important;
@@ -839,7 +924,9 @@ button[data-testid="stBaseButton-secondary"]:hover {{
   .fl-ev, .fl-flow-card, .fl-panel, .fl-tab, button {{
     transition: none !important;
   }}
-  .fl-ev:hover, .fl-flow-card:hover, .fl-panel:hover, .fl-tab:hover {{
+  .fl-ev:hover, .fl-flow-card:hover, .fl-panel:hover, .fl-tab:hover,
+  .st-key-nav_check button:hover, .st-key-nav_review button:hover,
+  .st-key-nav_history button:hover, .st-key-nav_how button:hover {{
     transform: none !important;
   }}
   .fl-marquee-copy {{

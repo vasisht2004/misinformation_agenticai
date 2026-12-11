@@ -602,7 +602,25 @@ def view_model(state: dict | None = None, result: dict | None = None) -> dict:
         "image_provenance": _optional_dict(result, state, "image_provenance"),
         "image_consistency": _optional_dict(result, state, "image_consistency"),
         "image_memory_hit": _optional_dict(result, state, "image_memory_hit"),
+        "suspicious": _optional_dict(result, state, "suspicious"),
+        "warning": _optional_dict(result, state, "warning"),
+        "vague_authority": _vague_flag(result, state),
     }
+
+
+def _vague_flag(result: dict, state: dict) -> bool:
+    """The card's own flag, else a scan of the message.
+
+    A fixture from before this field still hides "Fake or vague
+    authority" when the text has no vague phrase.
+    """
+    if isinstance(result, dict) and "vague_authority" in result:
+        return bool(result.get("vague_authority"))
+    if isinstance(state, dict) and "vague_authority" in state:
+        return bool(state.get("vague_authority"))
+    from misinfo_agent.warning_level import vague_authority
+
+    return vague_authority(state if isinstance(state, dict) else {})
 
 
 def wordmark_html(*, huge: bool = True) -> str:
@@ -622,34 +640,33 @@ def utility_html() -> str:
     )
 
 
-def tabs_html(current: str, pending: int, fixture: str = "") -> str:
-    """Pill tabs. The review pill carries the queue count when there is one.
+def review_nav_label(pending: int) -> str:
+    """Review button text. The queue count sits in the label when it is not zero.
 
-    Links keep the fixture parameter so a screenshot URL stays on the
-    recorded card when the reader moves between pages. cite is dropped:
-    a highlight belongs to the check page that set it.
+    The page draws this with st.button, not an <a href="?page=review">.
+    Streamlit opens a markdown link in a new tab, and a new tab is a new
+    session, so the check the reader just ran would vanish. A button label
+    cannot hold a <span class='fl-badge'>. :red-badge is a span the theme
+    paints with the same colours as that badge, including the inverse
+    colours on the selected tab.
     """
-    pages = (
-        ("check", "Check"),
-        ("review", "Review queue"),
-        ("history", "History"),
-        ("how", "How it works"),
-    )
-    bits = ["<nav class='fl-tabs'>"]
-    for key, label in pages:
-        query = [("page", key)]
-        if fixture:
-            query.append(("fixture", fixture))
-        href = "?" + "&amp;".join(f"{esc(k)}={esc(v)}" for k, v in query)
-        on = " is-on" if key == current else ""
-        badge = ""
-        if key == "review" and pending > 0:
-            badge = f"<span class='fl-badge'>{int(pending)}</span>"
-        bits.append(
-            f"<a class='fl-tab{on}' href='{href}'>{esc(label)}{badge}</a>"
-        )
-    bits.append("</nav>")
-    return "".join(bits)
+    try:
+        count = int(pending)
+    except (TypeError, ValueError):
+        count = 0
+    if count > 0:
+        return f"Review queue :red-badge[{count}]"
+    return "Review queue"
+
+
+def _evidence_anchor(ident: str) -> str:
+    """Fragment id shared by a citation chip and the evidence row it names.
+
+    The chip's href is #ev-E1 and the row's id is ev-E1. They strip the
+    same characters, or the click scrolls nowhere. This is a fragment,
+    never ?cite=: Streamlit opens query links from markdown in a new tab.
+    """
+    return "ev-" + re.sub(r"[^A-Za-z0-9_-]", "", ident or "row")
 
 
 def hero_html() -> str:
@@ -973,8 +990,11 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
         f"{chip}{caveat_html}{under}</div>"
         f"{ring}"
         "</div>"
-        f"{claim_html}{below}"
     )
+    # Directly under the verdict word, before the claim. True and Other
+    # get an empty string, so the band and the details are not on that card.
+    bits.append(warning_html(model))
+    bits.append(f"{claim_html}{below}")
     return "".join(bits)
 
 
@@ -995,8 +1015,8 @@ def evidence_lean_html(model: dict) -> str:
 
     Only an Unverifiable card. A decided verdict already is the lean.
     A group that argues both sides counts on neither, the same way the
-    gate refuses to let it vote. The border is solid so it reads as
-    stronger than the dashed model guess underneath.
+    gate refuses to let it vote. The model's memory guess is not part
+    of this sentence.
     """
     model = model or {}
     if str(model.get("verdict") or "").strip() != "Unverifiable":
@@ -1093,30 +1113,6 @@ def photo_lean_html(model: dict) -> str:
     )
 
 
-def lean_html(model: dict) -> str:
-    """The model's guess, drawn so it cannot be read as the verdict.
-
-    It sits in a dashed box, in the muted colour, with an explicit
-    sentence that there are no sources behind it. The verdict above is
-    the one the evidence rule produced.
-    """
-    lean = (model or {}).get("model_lean", None)
-    if not isinstance(lean, dict):
-        return ""
-    label = str(lean.get("label", "") or "").strip()
-    if not label:
-        return ""
-    number = _confidence_float(lean.get("confidence", None))
-    score = "" if number is None else f" · {number:.0%}"
-    return (
-        "<aside class='fl-lean'>"
-        "<strong>Model lean (not a verdict)</strong>"
-        f"<p class='fl-lean-label'>{esc(label)}{esc(score)}</p>"
-        "<p>Gemini's guess from memory. No sources.</p>"
-        "</aside>"
-    )
-
-
 def _score_text(score) -> str:
     if score is None or score == "":
         return ""
@@ -1189,12 +1185,17 @@ def _seen_block(model: dict, *, collapsed: bool) -> str:
 
 
 def explanation_html(text, evidence_ids, cite_href=None) -> str:
-    """The explanation, with [E2] turned into a chip that can open that card.
+    """The explanation, with [E2] turned into a chip that scrolls to that row.
 
-    A bracket that is not one of this card's evidence ids stays text.
-    That keeps a model sentence from inventing a link. cite_href, when
-    given, builds the in-page address; the chip text is still escaped.
+    A bracket that is not one of this card's evidence ids stays text, so
+    a model sentence cannot invent a link. The chip is only a same-page
+    anchor (#ev-E2, target=_self). cite_href is accepted and ignored:
+    callers used to pass a ?page=&cite= builder, and Streamlit opens
+    those markdown links in a new tab, which starts a new session and
+    drops the card. The highlight is CSS :target on the row, not ?cite=.
     """
+    # Older cards passed a query builder. Using it would reopen the new-tab bug.
+    del cite_href
     raw = "" if text is None else str(text)
     if not raw.strip():
         return ""
@@ -1204,14 +1205,11 @@ def explanation_html(text, evidence_ids, cite_href=None) -> str:
     for match in _CITE.finditer(raw):
         bits.append(esc(raw[cursor:match.start()]))
         ident = match.group(1)
-        if ident in known and cite_href is not None:
-            href = str(cite_href(ident) or "")
-            if href.startswith("?") or href.startswith("#"):
-                bits.append(
-                    f"<a class='fl-cite' href='{esc(href)}'>[{esc(ident)}]</a>"
-                )
-            else:
-                bits.append(esc(match.group(0)))
+        if ident in known:
+            href = "#" + _evidence_anchor(ident)
+            bits.append(
+                f"<a class='fl-cite' href='{esc(href)}' target='_self'>[{esc(ident)}]</a>"
+            )
         else:
             bits.append(esc(match.group(0)))
         cursor = match.end()
@@ -1332,7 +1330,7 @@ def evidence_html(
                     f"<details{open_attr}><summary>Passage</summary>"
                     f"<div class='fl-passage'>{marked}</div></details>"
                 )
-            anchor_id = "ev-" + re.sub(r"[^A-Za-z0-9_-]", "", ident or "row")
+            anchor_id = _evidence_anchor(ident)
             bits.append(
                 f"<article class='fl-ev{hot_class}' id='{esc(anchor_id)}'>"
                 f"<div class='fl-bar {bar}'></div>"
@@ -1351,6 +1349,131 @@ def evidence_html(
     return "".join(bits)
 
 
+def warning_html(model: dict) -> str:
+    """The band under the verdict. Empty for True, Other, and a missing band.
+
+    One pill, up to three reasons, then an expander for the spans, the
+    storyline, two fact-check links, and the photo tip. The footer says
+    this is not the verdict. Every interpolated string is escaped.
+    """
+    from misinfo_agent.warning_level import WARNING_FOOTER, show_warning
+
+    model = model or {}
+    if not show_warning(model.get("verdict")):
+        return ""
+    warning = model.get("warning")
+    if not isinstance(warning, dict):
+        return ""
+    level = str(warning.get("level") or "").strip()
+    if level.casefold() not in {"high", "medium", "low"}:
+        return ""
+    bits = ["<section class='fl-warn'>"]
+    bits.append(
+        f"<span class='fl-warn-pill {esc(level.casefold())}'>Warning level: {esc(level)}</span>"
+    )
+    reasons = [str(item).strip() for item in (warning.get("reasons") or []) if str(item or "").strip()][:3]
+    if reasons:
+        bits.append("<ul class='fl-warn-reasons'>")
+        for reason in reasons:
+            bits.append(f"<li>{esc(reason)}</li>")
+        bits.append("</ul>")
+    details = suspicious_html(model)
+    if details:
+        bits.append("<details class='fl-warn-more'><summary>See the warning signs</summary>")
+        bits.append(details)
+        bits.append("</details>")
+    bits.append(f"<p class='fl-warn-foot'>{esc(WARNING_FOOTER)}</p>")
+    bits.append("</section>")
+    return "".join(bits)
+
+
+def suspicious_html(model: dict) -> str:
+    """The expander body. Empty when there is no span, family, or photo tip.
+
+    The band decides whether this is shown. This function only builds the
+    details, so a True card that never calls it cannot leak a rumour line.
+    Past fact-checks are links that open in a new tab. A keyword family
+    quotes the closest member claim. A Gemini name quotes the title.
+    """
+    from misinfo_agent.warning_level import storyline_line
+
+    block = (model or {}).get("suspicious")
+    if not isinstance(block, dict):
+        return ""
+    signs = [row for row in (block.get("warning_signs") or []) if isinstance(row, dict)]
+    family = block.get("family") if isinstance(block.get("family"), dict) else None
+    photo = str(block.get("photo_tip") or "").strip()
+    if not signs and family is None and not photo:
+        return ""
+    bits = []
+    if signs:
+        bits.append("<ul class='fl-suspicious-signs'>")
+        for row in signs:
+            label = esc(row.get("label"))
+            quote = str(row.get("text") or "").strip()
+            if quote:
+                bits.append(f"<li>{label}: “{esc(quote)}”</li>")
+            elif label:
+                bits.append(f"<li>{label}</li>")
+        bits.append("</ul>")
+    if family is not None:
+        line = storyline_line(family)
+        if line:
+            bits.append(f"<p>{esc(line)}</p>")
+        trick = str(family.get("manipulation_type") or "").strip()
+        if trick:
+            share = family.get("share")
+            try:
+                pct = float(share) * 100.0
+                share_text = str(int(round(pct))) if abs(pct - round(pct)) < 0.05 else f"{pct:.1f}"
+                bits.append(f"<p>Past cases were mostly {esc(trick)} ({esc(share_text)}%)</p>")
+            except (TypeError, ValueError):
+                bits.append(f"<p>Past cases were mostly {esc(trick)}</p>")
+        examples = [row for row in (family.get("examples") or []) if isinstance(row, dict)][:2]
+        if examples:
+            bits.append("<ul>")
+            for row in examples:
+                site = str(row.get("site") or "").strip() or "Fact-check"
+                date = str(row.get("date") or "").strip()
+                label = f"{site}, {date}" if date else site
+                bits.append(f"<li>{anchor(row.get('url'), label)}</li>")
+            bits.append("</ul>")
+    if photo:
+        bits.append(f"<p>{esc(photo)}</p>")
+    return "".join(bits)
+
+
+def warning_signs_html(model: dict) -> str:
+    """The chip row. Hidden entirely for True and Other.
+
+    "Fake or vague authority" is dropped unless a vague phrase is in
+    the message. The stored list on the card is not rewritten.
+    """
+    from misinfo_agent.warning_level import displayed_flags, show_warning
+
+    model = model or {}
+    if not show_warning(model.get("verdict")):
+        return ""
+    flags = displayed_flags(model.get("red_flags") or [], model)
+    return eyebrow("Warning signs") + flags_html(flags)
+
+
+def queue_case_label(row: dict, level: str = "") -> str:
+    """The review selector row. The band sits between priority and the claim.
+
+    Every row that has a stored level shows it, including True and Other.
+    The result card still hides the block for those two. A row with no
+    level keeps the old "priority · claim" label.
+    """
+    row = row if isinstance(row, dict) else {}
+    priority = str(row.get("priority") or "Normal").strip() or "Normal"
+    claim = str(row.get("claim") or row.get("thread_id") or "").strip()
+    shown = str(level or "").strip()
+    if shown:
+        return f"{priority} · Warning {shown} · {claim}"
+    return f"{priority} · {claim}"
+
+
 def flags_html(flags) -> str:
     chips = []
     for flag in flags or []:
@@ -1363,32 +1486,6 @@ def flags_html(flags) -> str:
         "<div class='fl-flags'>" + "".join(chips) + "</div>"
         "<p class='fl-muted'>Warning signs don't decide whether a claim is true.</p>"
     )
-
-
-def stance_tier_rows(rows) -> list[dict]:
-    """Distinct independence groups per stance and tier, for the bar chart.
-
-    A second page in a group that is already counted must not add a bar.
-    That would show two votes where the gate saw one.
-    """
-    seen = set()
-    counts: dict[tuple[str, str], int] = {}
-    for row in rows or []:
-        if not isinstance(row, dict):
-            continue
-        norm = row if "group_id" in row else _norm_row(row)
-        stance = norm.get("stance") or "unstated"
-        tier, _css = _tier_badge(norm.get("tier"))
-        key = (stance, tier, norm.get("group_id") or "")
-        if key in seen:
-            continue
-        seen.add(key)
-        bucket = (stance, tier)
-        counts[bucket] = counts.get(bucket, 0) + 1
-    return [
-        {"stance": stance, "tier": tier, "groups": count}
-        for (stance, tier), count in counts.items()
-    ]
 
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -1968,11 +2065,13 @@ def image_check_html(model: dict) -> str:
 
 
 def card_html(model: dict, *, cite_href=None, highlight: str = "") -> str:
-    """The static card: banner, verdict, image check, leans, seen-before, evidence, correction.
+    """The static card: banner, verdict, image check, source lean, seen-before, evidence, correction.
 
-    Charts stay in the page. Everything that is a string from the claim
-    is in this HTML, including the correction the card is willing to show.
-    The image block is empty unless this card is an image submission.
+    Everything that is a string from the claim is in this HTML, including
+    the correction the card is willing to show. The image block is empty
+    unless this card is an image submission. The model's memory guess is
+    stored on the model and is not drawn. cite_href is ignored.
+    Explanation chips are always #ev-E1 anchors.
     """
     model = model or {}
     ids = [row.get("id") for row in model.get("evidence") or [] if isinstance(row, dict) and row.get("id")]
@@ -1985,7 +2084,6 @@ def card_html(model: dict, *, cite_href=None, highlight: str = "") -> str:
         image_check_html(model),
         evidence_lean_html(model),
         photo_lean_html(model),
-        lean_html(model),
         seen_html(model),
         explanation_html(model.get("explanation", ""), ids, cite_href),
         evidence_html(
@@ -1993,7 +2091,7 @@ def card_html(model: dict, *, cite_href=None, highlight: str = "") -> str:
             highlight=highlight,
             core_detail_only_ids=model.get("core_detail_only_ids") or [],
         ),
-        flags_html(model.get("red_flags") or []),
+        warning_signs_html(model),
         correction_html(model),
     ))
 
