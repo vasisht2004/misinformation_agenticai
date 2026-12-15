@@ -702,6 +702,77 @@ def test_core_fact_flag_promotes_only_the_core_element(monkeypatch):
     assert assess(name_state)["verdict"] == "False"
 
 
+def test_a_refuted_core_with_no_category_is_withheld():
+    from misinfo_agent.assess import CATEGORY_MISSING
+    from scripts.replay_gate import replay_verdict
+
+    state = _ready(
+        [_refutes(1, "a.com", 1), _refutes(2, "b.com", 2)],
+        [_claim("A1", "The cure works.", core=True)],
+    )
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The sources disagree with the claim [E1].",
+                "refute_kind": None,
+            }
+        ]
+    )
+    out = assess(state)
+    assert out["verdict"] == "Unverifiable"
+    assert out["unverifiable_reason"] == CATEGORY_MISSING
+    assert out["needs_human"] is False
+    # The replay names the same blank and keeps it out of a score.
+    gated = {
+        "gate": state["gate"],
+        "gate_reasons": list(state.get("gate_reasons") or []),
+        "atomic_status": dict(state.get("atomic_status") or {}),
+    }
+    stored = {**state, "atomic_results": [{"atomic_id": "A1", "refute_kind": None}]}
+    assert replay_verdict(stored, gated) == "needs assess"
+
+
+def test_canonical_thread_stays_the_one_with_the_published_pages(monkeypatch):
+    from scripts import replay_gate
+
+    published = {
+        "art1": {
+            "article_id": "art1",
+            "verdict": "Unverifiable",
+            "confidence": 0.9,
+            "evidence": [{"id": "E1"}],
+        }
+    }
+    monkeypatch.setattr(replay_gate, "_blocked_rows", lambda: published)
+    # An assess rewrite changes the verdict and the confidence. A later
+    # empty thread still stores the published label. The pages decide.
+    records = [
+        {
+            "tag": "eval/runs",
+            "kind": "50",
+            "gold_id": "art1",
+            "checkpoint_id": "2-empty",
+            "stored": "Unverifiable",
+            "state": {"verdict": "Unverifiable", "confidence": 0.9, "evidence": []},
+        },
+        {
+            "tag": "eval/runs",
+            "kind": "50",
+            "gold_id": "art1",
+            "checkpoint_id": "1-pages",
+            "stored": "False",
+            "state": {
+                "verdict": "False",
+                "confidence": 0.2,
+                "evidence": [{"id": "E1"}],
+            },
+        },
+    ]
+    claims, _facts = replay_gate._canonical(records)
+    assert [item["checkpoint_id"] for item in claims] == ["1-pages"]
+
+
 def test_a_withheld_verdict_uses_the_same_template():
     evidence = [
         _supports(1, "ministry.gov.in", 1),

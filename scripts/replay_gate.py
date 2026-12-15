@@ -168,6 +168,13 @@ def replay_verdict(state: dict, gated: dict):
     if _photo_context(view):
         kinds[_core_id(view)] = "out_of_context"
     kinds = _kinds_for_refuted(view, kinds)
+    # A refuted core with no stored category is not a verdict. The live
+    # card says Unverifiable. The replay says the assess step has to be
+    # run again, and the score leaves the thread out.
+    core = _core_id(view)
+    status = str((view.get("atomic_status") or {}).get(core) or "")
+    if status == "refuted" and not kinds.get(core):
+        return "needs assess"
     label, _caveats, _needs_human = _verdict(view, kinds, [])
     return label
 
@@ -512,6 +519,16 @@ def _canonical(records: list[dict]) -> tuple[list[dict], list[dict]]:
         row = blocked.get(gold_id) or {}
         matched = [item for item in items if _same_card(item["state"], row)]
         if not matched:
+            # Same pages as the published card. A later assess write changes
+            # the verdict and the confidence and leaves the evidence ids
+            # alone, so the card is still this thread.
+            published = _evidence_ids(row.get("evidence"))
+            if published:
+                matched = [
+                    item for item in items
+                    if _evidence_ids(item["state"].get("evidence")) == published
+                ]
+        if not matched:
             wanted = _norm(row.get("verdict"))
             matched = [item for item in items if _norm(item.get("stored")) == wanted]
         pool = matched or items
@@ -541,10 +558,12 @@ def _baseline_report(records: list[dict]) -> None:
         if _norm(record.get("stored")) != _norm(record.get("baseline")):
             mismatches.append(record)
     print()
+    needs_assess = sum(1 for record in records if record.get("baseline") == "needs assess")
     print(
         f"BASELINE threads={len(records)} "
         f"verdict_mismatches={len(mismatches)} "
-        f"atomic_status_mismatches={status_mismatch}"
+        f"atomic_status_mismatches={status_mismatch} "
+        f"needs_assess={needs_assess}"
     )
     if not mismatches:
         print("Baseline reproduces every stored verdict.")
