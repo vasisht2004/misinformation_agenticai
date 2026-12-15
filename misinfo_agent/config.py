@@ -440,8 +440,6 @@ TRUE_NEEDS_CORE_MATCH = True
 
 # Off after replay: 50-claim 2-class wrong went from 1 to 3 (Ponting, gold False, and the Adani claim, gold Misleading, became True); f05 and f15 became correct True.
 TRUE_BAR_RELAXED = False
-# Named by the replay. The host list is added with the tier fix.
-TIER_FIXES = False
 # Named by the replay. The extra body names are added with the G1 table.
 G1_TABLE_EXT = False
 
@@ -780,6 +778,28 @@ TIER3_HOSTS = (
     "msf.org",
     "amnesty.org",
     "hrw.org",
+)
+# On. The 15 IFCN dataset sites, time.com, and abc.net.au count as tier 2.
+# Replay left the 50-claim and 16-fact scores unchanged and added no wrong gold label.
+TIER_FIXES = True
+TIER_FIX_HOSTS = (
+    "boomlive.in",
+    "thequint.com",
+    "newsmeter.in",
+    "youturn.in",
+    "indiatoday.in",
+    "factcrescendo.com",
+    "newschecker.in",
+    "dfrac.org",
+    "vishvasnews.com",
+    "ptinews.com",
+    "telugupost.com",
+    "digiteye.in",
+    "lighthousejournalism.com",
+    "firstcheck.in",
+    "factly.in",
+    "time.com",
+    "abc.net.au",
 )
 # Hosts that publish anyone. A post there is not a newsroom.
 TIER4_HOSTS = (

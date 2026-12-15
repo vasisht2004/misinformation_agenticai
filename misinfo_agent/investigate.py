@@ -1515,6 +1515,11 @@ def _is_tier1(domain: str) -> bool:
 def _is_tier2(domain: str) -> bool:
     if _listed(domain, config.TIER2_HOSTS):
         return True
+    # The calibration list is not a second default. A new run writes tier
+    # 2 for these hosts only while the flag is on; the gate applies the
+    # same list to a row that was stored earlier.
+    if config.TIER_FIXES and _listed(domain, config.TIER_FIX_HOSTS):
+        return True
     return _suffix_matches(domain, config.TIER2_SUFFIXES)
 
 

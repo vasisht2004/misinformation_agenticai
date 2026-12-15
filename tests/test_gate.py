@@ -1163,6 +1163,32 @@ def test_stored_f01_is_not_false_and_f02_stays_refuted():
 def test_rejected_calibration_flags_stay_off():
     assert config.TRUE_BAR_RELAXED is False
     assert config.SHARED_SOURCE_IGNORE_QUOTES is False
+    assert config.TIER_FIXES is True
+
+
+def test_tier_fixes_count_named_hosts_as_tier_2(monkeypatch):
+    from misinfo_agent.investigate import credibility_tier
+
+    monkeypatch.setattr(config, "TIER_FIXES", False)
+    claim = "RBI banned the note."
+    rows = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "boomlive.in", "supports", 4, host="boomlive.in", quote=claim),
+    ]
+    assert gate(_about(claim, rows))["atomic_status"]["A1"] == "insufficient"
+    assert credibility_tier("https://time.com/story") == 3
+    assert credibility_tier("https://www.abc.net.au/news/story") == 3
+    monkeypatch.setattr(config, "TIER_FIXES", True)
+    assert gate(_about(claim, rows))["atomic_status"]["A1"] == "supported"
+    assert credibility_tier("https://time.com/story") == 2
+    assert credibility_tier("https://www.abc.net.au/news/story") == 2
+    assert credibility_tier("https://www.boomlive.in/fact-check") == 2
+    # A host that is not on the list keeps the tier written on the row.
+    other = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "example.org", "supports", 4, host="example.org", quote=claim),
+    ]
+    assert gate(_about(claim, other))["atomic_status"]["A1"] == "insufficient"
 
 
 def test_relaxed_core_bar_needs_no_tier_1_to_3_refute(monkeypatch):

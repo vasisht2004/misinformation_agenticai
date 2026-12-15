@@ -10,9 +10,9 @@ TRUE_NEEDS_CORE_MATCH is on, is supported only by two independent tier
 1-2 groups whose quotes match the claim. One credible voice on the
 other side does not block a result, unless it is a large minority or a
 tier 1 source. TIER1_SINGLE_REFUTE tightens a core denial only.
-TRUE_BAR_RELAXED and SHARED_SOURCE_IGNORE_QUOTES stay off: the replay
-made new wrong labels with each of them. Off, a path does not change
-a count.
+TIER_FIXES is on. TRUE_BAR_RELAXED and SHARED_SOURCE_IGNORE_QUOTES stay
+off: the replay made new wrong labels with each of them. Off, a path
+does not change a count.
 GATE_WEAK_REFUTE, GATE_PRIMARY_SOURCE, GATE_SHARED_SOURCE, and
 GATE_EVIDENCE_SCORE are the older extra paths. The first three are on.
 The evidence score stays off. Off, a path does not change a count.
@@ -484,8 +484,42 @@ def _rows(evidence, atomic_id: str, *, drop_after: bool) -> list[dict]:
         # an ordinary false claim instead of out of context.
         if row.get("provenance") is True:
             continue
-        kept.append(row)
+        kept.append(_tier_fix_row(row))
     return kept
+
+
+def _tier_fix_applies(row: dict) -> bool:
+    """True when this row's host is on the calibration tier-2 list."""
+    if not config.TIER_FIXES:
+        return False
+    host = str(row.get("netloc") or row.get("host") or "").strip().lower()
+    if not host:
+        url = str(row.get("url") or "")
+        if "://" in url:
+            host = url.split("/")[2].strip().lower()
+    host = host.split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return False
+    for name in config.TIER_FIX_HOSTS:
+        if host == name or host.endswith("." + name):
+            return True
+    return False
+
+
+def _tier_fix_row(row: dict) -> dict:
+    """Copy a row and count a calibration host as tier 2.
+
+    The stored evidence keeps the tier box 7 wrote. A replay has to see
+    the tier a new run would assign, and it must not rewrite the
+    checkpoint. A host that is not on the list keeps the stored number.
+    """
+    if not _tier_fix_applies(row):
+        return row
+    copied = dict(row)
+    copied["tier"] = 2
+    return copied
 
 
 def _support_how(basis: dict, groups: dict, *, strict: bool) -> str:
@@ -745,7 +779,7 @@ def _photo_groups(state: dict) -> dict | None:
                 "tier": 4,
             },
         )
-        tier = _tier(match)
+        tier = 2 if _tier_fix_applies(match) else _tier(match)
         item["tier"] = min(item["tier"], tier)
         early = is_dated_earlier(match, event)
         stance = match.get("stance")
