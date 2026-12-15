@@ -116,6 +116,16 @@ Fact-check form counts in this file: Audio 97, Image 16019, Text 7311, Unknown 1
 
 ## D. Current-code results
 
+Gate replay on the stored threads, shipped defaults (`ASSESS_CORE_FACT_FALSE` on, `SHARED_SOURCE_IGNORE_QUOTES` off). No new search. The 50-claim thread is the published blocked card. The 16 facts are the latest facts-run thread for each id. Decided means False, Misleading, or True. 3-class is an exact match. 2-class treats False and Misleading as not-true and leaves True as True.
+
+| set | decided | 3-class correct | 3-class wrong | 2-class correct | 2-class wrong |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50-claim | 14 | 10 | 4 | 13 | 1 |
+| 16-fact | 13 | 12 | 1 | 13 | 0 |
+| combined | 27 | 22 | 5 | 26 | 1 |
+
+The 2-class miss is `0ab825964c1e`, gold Misleading, predicted True. The other 3-class misses are still correct in 2-class: `0ac969a5ab9e`, `2dcc928eca48`, and `4b035555fded` (each gold Misleading, predicted False) and `f02` (gold Misleading, predicted False).
+
 The 50-claim set is `data/eval/testset.csv`. Settings match the blocked eval: fact-check sites blocked, pages after the claim date dropped, `date_before` equal to the claim date, the source article and its near-duplicate copies (cosine >= 0.95) excluded from memory, submissions not recorded, LLM cache on. Results are in `data/eval/questionnaire_50/system.jsonl`. Existing eval files were not overwritten.
 
 Current system: ran 2/50, not run 48, decided 2, correct 2 (3-class) and 2 (2-class). Accuracy 3-class 1.000 (2/2). Accuracy 2-class 1.000 (2/2). Abstention 0.000 (0/2).
