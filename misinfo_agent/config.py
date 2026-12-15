@@ -438,6 +438,13 @@ BLOCK_FACTCHECK_SITES = False
 # False restores the older bar exactly: two groups, at least one tier 1-2.
 TRUE_NEEDS_CORE_MATCH = True
 
+# Off after replay: 50-claim 2-class wrong went from 1 to 3 (Ponting, gold False, and the Adani claim, gold Misleading, became True); f05 and f15 became correct True.
+TRUE_BAR_RELAXED = False
+# Named by the replay. The host list is added with the tier fix.
+TIER_FIXES = False
+# Named by the replay. The extra body names are added with the G1 table.
+G1_TABLE_EXT = False
+
 # "strict" is the first matcher: the full name, and the exact action word,
 # on the quote alone. "relaxed" is the default because a news sentence
 # paraphrases ("Mamdani won", "Mamdani's win", "Mamdani defeated") and the
@@ -509,6 +516,8 @@ GATE_PRIMARY_SOURCE = True
 # words is a copied sentence; a shorter overlap is just the same topic.
 GATE_SHARED_SOURCE = True
 GATE_SHARED_QUOTE_WORDS = 12
+# Off after replay: four gold-False Andy Byron threads became Misleading, a new exact-label wrong; the published 50-claim thread stayed Unverifiable.
+SHARED_SOURCE_IGNORE_QUOTES = False
 # G4. One number per group, summed. Tier weights are a principle: an
 # office is a full vote, a newsroom is close behind, an encyclopaedia is
 # about a third, and an unknown host is a small fraction. They were not

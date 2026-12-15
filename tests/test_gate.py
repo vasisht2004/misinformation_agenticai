@@ -1158,3 +1158,57 @@ def test_stored_f01_is_not_false_and_f02_stays_refuted():
     assert "official page may be outdated: interstatecouncil.mha.gov.in, undated" in _joined(f01)
     f02 = gate(by_id["f02"]["state"])
     assert f02["atomic_status"]["A1"] == "refuted"
+
+
+def test_rejected_calibration_flags_stay_off():
+    assert config.TRUE_BAR_RELAXED is False
+    assert config.SHARED_SOURCE_IGNORE_QUOTES is False
+
+
+def test_relaxed_core_bar_needs_no_tier_1_to_3_refute(monkeypatch):
+    claim = "RBI banned the note."
+    pair = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "blogspot.com", "supports", 4, quote=claim),
+    ]
+    # Two groups, only one tier 1-2. The strict bar does not pass.
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", True)
+    opened = gate(_about(claim, pair))
+    assert opened["atomic_status"]["A1"] == "supported"
+    # A tier 3 denial blocks only the relaxed path.
+    denied = pair + [_row(3, "example.org", "refutes", 3, host="example.org", quote=claim)]
+    assert gate(_about(claim, denied))["atomic_status"]["A1"] == "insufficient"
+    # Two tier 1-2 groups still pass with that denial. The strict bar is unchanged.
+    strong = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+        _row(3, "example.org", "refutes", 3, host="example.org", quote=claim),
+    ]
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", False)
+    assert gate(_about(claim, strong))["atomic_status"]["A1"] == "supported"
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", True)
+    assert gate(_about(claim, strong))["atomic_status"]["A1"] == "supported"
+
+
+def test_shared_source_can_ignore_text_inside_quotation_marks(monkeypatch):
+    claim = "RBI banned the note."
+    copied = "the reserve bank banned the old note from circulation on monday morning"
+    pair = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+    ]
+    pair[0]["passage"] = f'The desk wrote "{copied}" and stopped.'
+    pair[1]["passage"] = f'A copy: "{copied}" today.'
+    # The shared run is inside quotation marks, so the two newsrooms merge.
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "SHARED_SOURCE_IGNORE_QUOTES", True)
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "supported"
+    # A wire credit is not a quotation. It still makes the two pages one source.
+    wire = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+    ]
+    wire[0]["passage"] = "PTI reported the order."
+    wire[1]["passage"] = "The copy was credited to PTI."
+    assert gate(_about(claim, wire))["atomic_status"]["A1"] == "insufficient"
