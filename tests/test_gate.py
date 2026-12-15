@@ -872,9 +872,13 @@ def test_weak_refute_2_accepts_two_groups_and_caps_at_half(monkeypatch):
         card = assess(state)
     finally:
         clear_fake()
-    assert card["verdict"] == "Misleading"
-    assert card["confidence"] == config.WEAK_REFUTE_2_CONFIDENCE_CAP
-    assert config.WEAK_REFUTE_CAVEAT in card["caveats"]
+    # A blank category is withheld. The weak-refute cap applies only to a
+    # decided False or Misleading, so the monkeypatched 0.9 stands.
+    from misinfo_agent.assess import CATEGORY_MISSING
+    assert card["verdict"] == "Unverifiable"
+    assert card["unverifiable_reason"] == CATEGORY_MISSING
+    assert card["confidence"] == 0.9
+    assert config.WEAK_REFUTE_CAVEAT not in card["caveats"]
 
 
 def test_weak_refute_does_not_support_and_drops_an_off_topic_denial(monkeypatch):
@@ -929,10 +933,11 @@ def test_weak_refute_caps_confidence_and_maps_a_missing_kind(monkeypatch):
         out = assess(state)
     finally:
         clear_fake()
-    # Missing refute_kind stays Misleading. The live rule does not invent False.
-    assert out["verdict"] == "Misleading"
-    assert config.WEAK_REFUTE_CAVEAT in out["caveats"]
-    assert out["confidence"] <= config.WEAK_REFUTE_CONFIDENCE_CAP
+    # A blank category is Unverifiable, not Misleading and not False.
+    from misinfo_agent.assess import CATEGORY_MISSING
+    assert out["verdict"] == "Unverifiable"
+    assert out["unverifiable_reason"] == CATEGORY_MISSING
+    assert config.WEAK_REFUTE_CAVEAT not in out["caveats"]
 
 
 def test_ordinary_refute_is_not_capped_as_weak(monkeypatch):

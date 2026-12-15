@@ -639,6 +639,69 @@ def test_a_refuted_claim_keeps_its_kind_and_its_correction():
     assert out["atomic_results"][0]["refute_kind"] == "entirely_false"
 
 
+def test_core_fact_flag_promotes_only_the_core_element(monkeypatch):
+    assert config.ASSESS_CORE_FACT_FALSE is True
+    rows = [
+        _refutes(1, "a.com", 1, quote="The Reserve Bank of India was established in 1935."),
+        _refutes(2, "b.com", 2, quote="The Reserve Bank of India was established in 1935."),
+    ]
+    claim = "The Reserve Bank of India was established in 1947."
+    state = _ready(rows, [_claim("A1", claim, core=True)], claim=claim)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The bank was established in 1935, not 1947 [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    # Off, the stored category stands. The year is a side detail to the rule.
+    monkeypatch.setattr(config, "ASSESS_CORE_FACT_FALSE", False)
+    assert assess(state)["verdict"] == "Misleading"
+    monkeypatch.setattr(config, "ASSESS_CORE_FACT_FALSE", True)
+    assert assess(state)["verdict"] == "False"
+    # The year is still in the quote. A different complaint is not the core figure.
+    side_rows = [
+        _refutes(
+            1, "a.com", 1,
+            quote="The Reserve Bank of India was established in 1947, but the crowd was small.",
+        ),
+        _refutes(
+            2, "b.com", 2,
+            quote="The Reserve Bank of India was established in 1947. The building was not new.",
+        ),
+    ]
+    side = _ready(side_rows, [_claim("A1", claim, core=True)], claim=claim)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The year is right and the crowd is not [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    assert assess(side)["verdict"] == "Misleading"
+    # The name itself is the element. NPCI is not RBI.
+    named = "RBI launched the scheme."
+    name_rows = [
+        _refutes(1, "a.com", 1, quote="NPCI launched the scheme."),
+        _refutes(2, "b.com", 2, quote="NPCI launched the scheme."),
+    ]
+    name_state = _ready(name_rows, [_claim("A1", named, core=True)], claim=named)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "NPCI launched it, not RBI [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    assert assess(name_state)["verdict"] == "False"
+
+
 def test_a_withheld_verdict_uses_the_same_template():
     evidence = [
         _supports(1, "ministry.gov.in", 1),

@@ -441,6 +441,11 @@ TRUE_NEEDS_CORE_MATCH = True
 # Off after replay: 50-claim 2-class wrong went from 1 to 3 (Ponting, gold False, and the Adani claim, gold Misleading, became True); f05 and f15 became correct True.
 TRUE_BAR_RELAXED = False
 
+# On. A refuted core stored as wrong_detail is False when the rows
+# contradict the core's own date, number, or named entity. The replay
+# added seven correct False labels and no wrong ones.
+ASSESS_CORE_FACT_FALSE = True
+
 # "strict" is the first matcher: the full name, and the exact action word,
 # on the quote alone. "relaxed" is the default because a news sentence
 # paraphrases ("Mamdani won", "Mamdani's win", "Mamdani defeated") and the
