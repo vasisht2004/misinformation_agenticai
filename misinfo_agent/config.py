@@ -440,8 +440,6 @@ TRUE_NEEDS_CORE_MATCH = True
 
 # Off after replay: 50-claim 2-class wrong went from 1 to 3 (Ponting, gold False, and the Adani claim, gold Misleading, became True); f05 and f15 became correct True.
 TRUE_BAR_RELAXED = False
-# Named by the replay. The extra body names are added with the G1 table.
-G1_TABLE_EXT = False
 
 # "strict" is the first matcher: the full name, and the exact action word,
 # on the quote alone. "relaxed" is the default because a news sentence
@@ -509,6 +507,11 @@ WEAK_REFUTE_2_CONFIDENCE_CAP = 0.5
 # tier-1 site does not: a ministry page about a different subject is not
 # the body named in the sentence.
 GATE_PRIMARY_SOURCE = True
+# On. Adds NPCI, and lets PIB speak for the Union government, a central ministry, or a central scheme. Replay added correct True labels and no wrong ones.
+G1_TABLE_EXT = True
+G1_EXT_BODY_NAMES = {
+    "npci.org.in": ("National Payments Corporation of India", "NPCI"),
+}
 # G3. Two outlets that repeat one press release are one source. Merging
 # them makes the gate stricter, not looser. A shared run of this many
 # words is a copied sentence; a shorter overlap is just the same topic.

@@ -1160,10 +1160,34 @@ def test_stored_f01_is_not_false_and_f02_stays_refuted():
     assert f02["atomic_status"]["A1"] == "refuted"
 
 
-def test_rejected_calibration_flags_stay_off():
+def test_calibration_flags_ship_the_replay_winners():
     assert config.TRUE_BAR_RELAXED is False
     assert config.SHARED_SOURCE_IGNORE_QUOTES is False
     assert config.TIER_FIXES is True
+    assert config.G1_TABLE_EXT is True
+
+
+def test_g1_extension_adds_npci_and_pib_for_union_claims(monkeypatch):
+    monkeypatch.setattr(config, "TIER1_SINGLE_REFUTE", False)
+    monkeypatch.setattr(config, "G1_TABLE_EXT", False)
+    npci_claim = "NPCI launched UPI in 2016."
+    npci = [_row(1, "npci.org.in", "supports", 1, host="npci.org.in", quote=npci_claim)]
+    assert gate(_about(npci_claim, npci))["atomic_status"]["A1"] == "insufficient"
+    ministry = "The Ministry of Health banned the drug."
+    pib = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=ministry)]
+    assert gate(_about(ministry, pib))["atomic_status"]["A1"] == "insufficient"
+    scheme = "The government scheme pays farmers six thousand rupees."
+    pib_scheme = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=scheme)]
+    assert gate(_about(scheme, pib_scheme))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "G1_TABLE_EXT", True)
+    assert gate(_about(npci_claim, npci))["atomic_status"]["A1"] == "supported"
+    assert "npci.org.in" in _joined(gate(_about(npci_claim, npci)))
+    assert gate(_about(ministry, pib))["atomic_status"]["A1"] == "supported"
+    assert gate(_about(scheme, pib_scheme))["atomic_status"]["A1"] == "supported"
+    # A PIB page about a fare is still not the body that claim is about.
+    fare = "The fare is ten rupees."
+    other = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=fare)]
+    assert gate(_about(fare, other))["atomic_status"]["A1"] == "insufficient"
 
 
 def test_tier_fixes_count_named_hosts_as_tier_2(monkeypatch):

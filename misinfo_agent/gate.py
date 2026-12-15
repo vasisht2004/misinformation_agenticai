@@ -10,9 +10,9 @@ TRUE_NEEDS_CORE_MATCH is on, is supported only by two independent tier
 1-2 groups whose quotes match the claim. One credible voice on the
 other side does not block a result, unless it is a large minority or a
 tier 1 source. TIER1_SINGLE_REFUTE tightens a core denial only.
-TIER_FIXES is on. TRUE_BAR_RELAXED and SHARED_SOURCE_IGNORE_QUOTES stay
-off: the replay made new wrong labels with each of them. Off, a path
-does not change a count.
+TIER_FIXES and G1_TABLE_EXT are on. TRUE_BAR_RELAXED and
+SHARED_SOURCE_IGNORE_QUOTES stay off: the replay made new wrong labels
+with each of them. Off, a path does not change a count.
 GATE_WEAK_REFUTE, GATE_PRIMARY_SOURCE, GATE_SHARED_SOURCE, and
 GATE_EVIDENCE_SCORE are the older extra paths. The first three are on.
 The evidence score stays off. Off, a path does not change a count.
@@ -1410,22 +1410,80 @@ def _group_tier_is_primary(rows: list[dict], name: str) -> bool:
 
 
 def _host_is_body(host: str, claim_text: str) -> bool:
-    """True when the claim names the office that publishes this host."""
-    names = _body_names(host)
-    if not names or not claim_text:
+    """True when the claim names the office that publishes this host.
+
+    With G1_TABLE_EXT, a PIB page is also that office when the claim is
+    about the Union government, a central ministry, or a central scheme.
+    The sentence does not have to say "Press Information Bureau". A page
+    about a different event still fails the quote match in _primary_host.
+    """
+    if not claim_text:
         return False
+    names = _body_names(host)
     for name in names:
         if " " in name or len(name) >= 4:
             if re.search(rf"\b{re.escape(name)}\b", claim_text, flags=re.IGNORECASE):
                 return True
         elif re.search(rf"\b{re.escape(name)}\b", claim_text):
             return True
+    if config.G1_TABLE_EXT and _is_pib_host(host) and _pib_covers_claim(claim_text):
+        return True
+    return False
+
+
+def _is_pib_host(host: str) -> bool:
+    key = _bare_host(host)
+    return key == "pib.gov.in" or key.endswith(".pib.gov.in")
+
+
+# How a sentence names the Union, a central ministry, or a central scheme.
+# These are the public phrases, not strings taken from one eval claim.
+# "scheme" alone is not enough: a Ponzi scheme is not a central scheme.
+_UNION_GOVERNMENT = re.compile(
+    r"\bunion government\b|\bgovernment of india\b|\bcentral government\b|\bgovt\.? of india\b",
+    re.IGNORECASE,
+)
+_CENTRAL_MINISTRY = re.compile(r"\bministry of\b|\bunion minister\b|\bcentral ministry\b", re.IGNORECASE)
+_CENTRAL_SCHEME = re.compile(
+    r"\b(?:central|union|government)\s+scheme\b"
+    r"|\bscheme of the (?:union|central )?government\b"
+    r"|\byojana\b",
+    re.IGNORECASE,
+)
+
+
+def _pib_covers_claim(claim_text: str) -> bool:
+    """True when PIB is the press office for the body the claim is about.
+
+    A named ministry or department from the G1 table counts even when the
+    sentence uses that office's full name and never says "ministry of".
+    A department that is not in the table does not, so "department of the
+    company" is not a central ministry.
+    """
+    if _UNION_GOVERNMENT.search(claim_text) or _CENTRAL_MINISTRY.search(claim_text):
+        return True
+    if _CENTRAL_SCHEME.search(claim_text):
+        return True
+    for names in config.PRIMARY_BODY_NAMES.values():
+        for name in names:
+            if not re.search(r"\b(ministry|department)\b", name, flags=re.IGNORECASE):
+                continue
+            if re.search(rf"\b{re.escape(name)}\b", claim_text, flags=re.IGNORECASE):
+                return True
     return False
 
 
 def _body_names(host: str) -> tuple[str, ...]:
     key = _bare_host(host)
-    table = config.PRIMARY_BODY_NAMES
+    names = _names_for(config.PRIMARY_BODY_NAMES, key)
+    # The extra table is empty for every host except NPCI. Off, the
+    # lookup is not read, so the shipped G1 names stay the only names.
+    if config.G1_TABLE_EXT:
+        names = names + _names_for(config.G1_EXT_BODY_NAMES, key)
+    return names
+
+
+def _names_for(table: dict, key: str) -> tuple[str, ...]:
     if key in table:
         return tuple(table[key])
     for known, names in table.items():
