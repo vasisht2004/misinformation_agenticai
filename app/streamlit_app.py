@@ -74,8 +74,19 @@ _TEXT_EXAMPLES = (
     {"label": "Hot lemon water and cancer", "text": "Drinking hot lemon water kills cancer cells"},
 )
 
-_VERDICT_RANGE = ["False", "Misleading", "True", "Unverifiable", "Other", "Withheld", "Undecided"]
-_VERDICT_COLORS = ["#E05A47", "#E8A33D", "#3FB27F", "#7C8AA5", "#5B6475", "#5B6475", "#5B6475"]
+# "Withheld (error)" is not a verdict the gate chose. An assess API
+# failure is stored as Unverifiable so the card still has a sentence.
+# The two history charts keep that outage off the Unverifiable count
+# and paint it grey. The history table still shows the stored label.
+_VERDICT_RANGE = [
+    "False", "Misleading", "True", "Unverifiable", "Other", "Withheld", "Undecided",
+    "Withheld (error)",
+]
+_VERDICT_COLORS = [
+    "#E05A47", "#E8A33D", "#3FB27F", "#7C8AA5", "#5B6475", "#5B6475", "#5B6475",
+    "#9AA0A6",
+]
+_WITHHELD_ERROR = "Withheld (error)"
 
 
 def friendly(exc: BaseException) -> str:
@@ -1151,8 +1162,141 @@ def _confidence_text(value) -> str:
     return f"{number:.0%}"
 
 
-def _history_charts(frame: pd.DataFrame) -> None:
+def _is_assess_withheld(reasons) -> bool:
+    """True only for the fixed assess-failure sentence, not a thin table.
+
+    The card says Unverifiable either way. A substring would also match
+    a source that quoted the sentence, so the list has to contain it whole.
+    """
+    from misinfo_agent.assess import ASSESS_API_FAILURE
+
+    for item in reasons or []:
+        if str(item).strip() == ASSESS_API_FAILURE:
+            return True
+    return False
+
+
+def _chart_bucket(verdict, reasons) -> str:
+    """The chart label. The stored verdict stays on the history row.
+
+    Counting the failure as Unverifiable would treat an API outage as
+    "we read the sources and could not tell". The grey bucket is that
+    one stored sentence, and nothing else moves.
+    """
+    if _is_assess_withheld(reasons):
+        return _WITHHELD_ERROR
+    return "" if verdict is None else str(verdict).strip()
+
+
+def _stored_gate_reasons(run_ids, checkpoint_path=None) -> dict[str, list[str]]:
+    """gate_reasons from the latest checkpoint of each run. No pipeline.
+
+    get_state would compile the graph and open the checkpoint writable.
+    History can run while a check is still writing that file, so this
+    read is a read-only snapshot of the sentence already stored.
+    A lock or a bad blob leaves that run on its stored verdict.
+    """
+    ids = []
+    seen = set()
+    for item in run_ids or []:
+        ident = str(item or "").strip()
+        if ident and ident not in seen:
+            seen.add(ident)
+            ids.append(ident)
+    if not ids:
+        return {}
+    path = Path(checkpoint_path) if checkpoint_path else config.DATA_DIR / "checkpoints.db"
+    if not path.exists():
+        return {}
+    try:
+        uri = f"file:{path}?mode=ro"
+        with sqlite3.connect(uri, uri=True, timeout=1) as conn:
+            found = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='checkpoints'"
+            ).fetchone()
+            if not found:
+                return {}
+            marks = ",".join("?" for _ in ids)
+            # checkpoint_id is time-ordered. MAX is the state the run
+            # finished on, not an earlier gate that had not failed yet.
+            rows = conn.execute(
+                f"""
+                SELECT c.thread_id, c.type, c.checkpoint
+                FROM checkpoints AS c
+                JOIN (
+                    SELECT thread_id, MAX(checkpoint_id) AS checkpoint_id
+                    FROM checkpoints
+                    WHERE thread_id IN ({marks}) AND checkpoint_ns = ''
+                    GROUP BY thread_id
+                ) AS latest
+                  ON c.thread_id = latest.thread_id
+                 AND c.checkpoint_id = latest.checkpoint_id
+                 AND c.checkpoint_ns = ''
+                """,
+                ids,
+            ).fetchall()
+    except Exception:
+        log.exception("gate reasons unreadable")
+        return {}
+    from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
+
+    serde = JsonPlusSerializer()
+    found_reasons: dict[str, list[str]] = {}
+    for thread_id, stored_type, blob in rows:
+        if not thread_id or blob is None:
+            continue
+        try:
+            payload = serde.loads_typed((stored_type or "msgpack", bytes(blob)))
+        except Exception:
+            log.exception("checkpoint unreadable for %s", thread_id)
+            continue
+        reasons = _gate_reasons_in(payload)
+        if reasons:
+            found_reasons[str(thread_id)] = reasons
+    return found_reasons
+
+
+def _gate_reasons_in(payload) -> list[str]:
+    """The gate list on the stored state. The card's copy is the fallback.
+
+    Output copies gate_reasons onto the result when it renders. A checkpoint
+    written after that still has the state list. An older blob that only
+    kept the rendered card still has the same sentences under sufficiency.
+    """
+    if not isinstance(payload, dict):
+        return []
+    values = payload.get("channel_values")
+    if not isinstance(values, dict):
+        values = payload
+    reasons = values.get("gate_reasons") if isinstance(values, dict) else None
+    if not isinstance(reasons, (list, tuple)):
+        result = values.get("result") if isinstance(values, dict) else None
+        sufficiency = result.get("sufficiency") if isinstance(result, dict) else None
+        reasons = sufficiency.get("reasons") if isinstance(sufficiency, dict) else None
+    if not isinstance(reasons, (list, tuple)):
+        return []
+    return [str(item).strip() for item in reasons if str(item or "").strip()]
+
+
+def _history_chart_frame(frame: pd.DataFrame, checkpoint_path=None) -> pd.DataFrame:
+    """Chart rows. The table's frame is not changed.
+
+    Both verdict charts read this copy, so a withheld run cannot sit in
+    Unverifiable on one and in the grey bucket on the other.
+    """
     plotted = frame.copy()
+    if plotted.empty or "Verdict" not in plotted.columns or "run_id" not in plotted.columns:
+        return plotted
+    reasons = _stored_gate_reasons(plotted["run_id"].tolist(), checkpoint_path)
+    plotted["Verdict"] = [
+        _chart_bucket(verdict, reasons.get(str(run_id or "").strip(), []))
+        for verdict, run_id in zip(plotted["Verdict"], plotted["run_id"])
+    ]
+    return plotted
+
+
+def _history_charts(frame: pd.DataFrame, *, checkpoint_path=None) -> None:
+    plotted = _history_chart_frame(frame, checkpoint_path)
     plotted["when"] = pd.to_datetime(plotted["Time"], utc=True, errors="coerce")
     known = plotted.dropna(subset=["when"])
     if not known.empty:
