@@ -103,7 +103,18 @@ def _card(state: dict, report: dict | None = None) -> dict:
         # the checkpoint to reconstruct the table.
         "evidence": _evidence(state),
         "seen_before": seen,
+        # The stored labels, including one the card may hide. Display
+        # drops "Fake or vague authority" unless a vague phrase is in
+        # the message. This list is not that filter.
         "warning_signs": list(state.get("red_flags") or []),
+        "vague_authority": _vague(state),
+        # The band is on the card so a report can read it. The page
+        # hides it for True and Other. It was not an input to the verdict.
+        "warning": _warning(state),
+        # Highlighted words, the storyline, two past fact-checks, and
+        # the photo tip. Empty when none of those exist. The page also
+        # hides this for True and Other.
+        "suspicious": _suspicious(state),
         "priority": state.get("priority") or "",
         "decision": state.get("decision") or "",
         "human_action": state.get("human_action") or "",
@@ -136,6 +147,70 @@ def _card(state: dict, report: dict | None = None) -> dict:
         # is part of the card. It should still render if that write fails.
         "cost": _cost(state),
         "run_id": str(marks.get("run_id") or ""),
+    }
+
+
+# The card's one photo sentence. It is not the model's class name rewritten
+# into a verdict. Other trick classes never reach this string.
+PHOTO_TIP = (
+    "Looks like an old photo or video reused. Search it on Google Lens to see when it first appeared."
+)
+# The sentence under the band. Kept as the old name so a caller that
+# imported it still finds a footer. The wording is the warning-level one.
+SUSPICIOUS_FOOTER = (
+    "Based on how this message is built and past fact-checks. This is not the verdict."
+)
+
+
+def _vague(state: dict) -> bool:
+    from misinfo_agent.warning_level import vague_authority
+
+    return vague_authority(state)
+
+
+def _warning(state: dict):
+    """The stored band, or None when box 6 did not write one."""
+    patterns = state.get("patterns") if isinstance(state.get("patterns"), dict) else {}
+    warning = patterns.get("warning")
+    if not isinstance(warning, dict) or not warning.get("level"):
+        return None
+    reasons = [str(item).strip() for item in (warning.get("reasons") or []) if str(item or "").strip()]
+    try:
+        points = int(warning.get("points") or 0)
+    except (TypeError, ValueError):
+        points = 0
+    return {"level": str(warning.get("level")), "points": points, "reasons": reasons[:3]}
+
+
+def _suspicious(state: dict) -> dict | None:
+    """Details for the expander, or None when there is nothing to expand.
+
+    Highlighted words are the spans, minus a named office. Red-flag
+    labels stay on warning_signs for the chip row; they are not repeated
+    here as empty quotes. The family is a rumour either way: a Gemini
+    name, or the closest member claim when the name is keywords.
+    """
+    from misinfo_agent.warning_level import keep_span
+
+    signs = []
+    signals = state.get("style_signals") if isinstance(state.get("style_signals"), dict) else {}
+    for span in signals.get("matched_spans") or []:
+        if not keep_span(span):
+            continue
+        text = str(span.get("text") or "").strip()
+        label = str(span.get("label") or "").strip()
+        if text and label:
+            signs.append({"label": label, "text": text})
+    patterns = state.get("patterns") if isinstance(state.get("patterns"), dict) else {}
+    family = patterns.get("family") if isinstance(patterns.get("family"), dict) else None
+    photo = patterns.get("photo_hint") if isinstance(patterns.get("photo_hint"), dict) else None
+    if not signs and family is None and photo is None:
+        return None
+    return {
+        "warning_signs": signs,
+        "family": family,
+        "photo_tip": PHOTO_TIP if photo else "",
+        "footer": SUSPICIOUS_FOOTER,
     }
 
 

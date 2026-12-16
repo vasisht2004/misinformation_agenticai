@@ -905,7 +905,7 @@ The change is kept.
 
 Written before this support-side guard was scored on the 16 established facts, the 50-claim eval, the stored 29-states threads, or the stored 45-states thread.
 
-The comparison is against the current gate. That baseline, on the 16 facts and the 50-claim eval combined, is 27 decided, 26 correct, and 1 wrong.
+The comparison is against the current gate. That baseline, on the 16 facts and the 50-claim eval combined, is 27 decided, 26 correct, and 1 wrong. Those counts are 2-class. The current replay, with both classes labelled, is at the end of this file.
 
 On a present-tense count, status, or office claim, a support row that is undated, or dated earlier than the newest dated refute, is possibly outdated. The card says "supporting page may be outdated: <host>, <date or undated>". That row counts as tier 3 at best. It does not block G2R, G2R-2, or the single-denial rule. A support that is the newest dated evidence on either side still blocks. A claim that is not present tense is unchanged. When the refute paths do not decide, the support decision is the same rule as before.
 
@@ -935,4 +935,16 @@ No claim changed on either set. The one wrong decision is still `0ab825964c1e`, 
 The 45-states thread stays Misleading, confidence 0.5, with the official-page sentence still on the card.
 
 The change is kept.
+
+## Current gate replay
+
+Shipped defaults: `ASSESS_CORE_FACT_FALSE` on, `SHARED_SOURCE_IGNORE_QUOTES` off. The 50-claim thread is the published blocked card. The 16 facts are the latest facts-run thread for each id. 3-class is an exact match. 2-class treats False and Misleading as not-true and leaves True as True.
+
+| set | decided | 3-class correct | 3-class wrong | 2-class correct | 2-class wrong |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 50-claim | 14 | 10 | 4 | 13 | 1 |
+| 16-fact | 13 | 12 | 1 | 13 | 0 |
+| combined | 27 | 22 | 5 | 26 | 1 |
+
+The 2-class miss is `0ab825964c1e`, gold Misleading, predicted True. The other 3-class misses are still correct in 2-class: `0ac969a5ab9e`, `2dcc928eca48`, and `4b035555fded` (each gold Misleading, predicted False) and `f02` (gold Misleading, predicted False).
 

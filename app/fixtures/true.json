@@ -10,7 +10,6 @@
   "decision": "store",
   "gate": "sufficient",
   "best_match": {},
-  "red_flags": [],
   "explanation": "The Reserve Bank's own page lists the ₹500 note as a denomination it issues [E1]. A newsroom describes the same notes as legal tender [E2].",
   "true_version": "The Reserve Bank of India issues ₹500 notes, and notes in circulation are legal tender.",
   "correction_message": "",
@@ -55,5 +54,24 @@
     "llm_calls": 2,
     "searches": 2,
     "latency_s": 19.5
+  },
+  "red_flags": ["Fake or vague authority"],
+  "text": "The Reserve Bank of India issues ₹500 denomination notes as legal tender.",
+  "warning": {
+    "level": "High",
+    "points": 6,
+    "reasons": ["Uses Fake or vague authority"]
+  },
+  "suspicious": {
+    "warning_signs": [{"label": "RBI", "text": "RBI"}],
+    "family": {
+      "name": "rbi note rumour",
+      "name_source": "keywords",
+      "closest_claim": "RBI will cancel every note next week",
+      "size": 4,
+      "first_year": 2016
+    },
+    "photo_tip": "",
+    "footer": "Based on how this message is built and past fact-checks. This is not the verdict."
   }
 }

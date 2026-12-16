@@ -49,5 +49,31 @@
     "llm_calls": 3,
     "searches": 5,
     "latency_s": 33.0
+  },
+  "text": "Doctors say a secret RBI press in Ladakh will replace every note.",
+  "vague_authority": true,
+  "warning": {
+    "level": "Low",
+    "points": 1,
+    "reasons": ["Uses Unverifiable source"]
+  },
+  "suspicious": {
+    "warning_signs": [{"label": "doctors say", "text": "Doctors say"}],
+    "family": {
+      "name": "rbi bans note",
+      "name_source": "keywords",
+      "closest_claim": "A secret press will replace every ₹500 note",
+      "size": 6,
+      "first_year": 2018,
+      "examples": [
+        {
+          "site": "BOOM",
+          "date": "2019-02-02",
+          "url": "https://www.boomlive.in/example-secret-press"
+        }
+      ]
+    },
+    "photo_tip": "Looks like an old photo or video reused. Search it on Google Lens to see when it first appeared.",
+    "footer": "Based on how this message is built and past fact-checks. This is not the verdict."
   }
 }

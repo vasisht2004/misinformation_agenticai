@@ -61,6 +61,7 @@
   "location_clues": "",
   "time_clues": "",
   "image_memory_hit": null,
+  "patterns": {},
   "image_provenance": null,
   "image_consistency": null,
   "style_flags": [],

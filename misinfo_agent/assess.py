@@ -66,7 +66,9 @@ _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 # The draft names the kind. The code names the verdict. A claim whose
 # whole point is one wrong date, number, or name is False: forwarding
 # it forwards the false fact. A real event with a side detail wrong,
-# or a fact that used to be true, is Misleading.
+# or a fact that used to be true, is Misleading. A refuted core with
+# no stored kind is not given either label.
+CATEGORY_MISSING = "Assessment category missing, verdict withheld"
 _FALSE_KINDS = frozenset({"entirely_false", "single_fact_wrong"})
 _MISLEADING_KINDS = frozenset(
     {"wrong_detail", "outdated", "partly_true", "out_of_context"}
@@ -84,6 +86,12 @@ _CORRECTION = {
 # the web was read and had nothing. The em dash is the wording the card
 # shows, so a test and the UI cannot drift onto a different sentence.
 _CHECK_FAILED = "Checking failed partway through — please run this check again."
+
+# The assess call itself failed after its retries. This is not a thin
+# table and it is not a verdict. The card says Unverifiable, and this
+# sentence is the gate reason. It is not written into the model cache:
+# a failed call has no draft to store, and a later run must ask again.
+ASSESS_API_FAILURE = "Assessment step failed (API error), verdict withheld"
 
 
 class _AtomicDraft(BaseModel):
@@ -196,6 +204,11 @@ def assess(state: dict) -> dict:
 
     evidence = [row for row in (state.get("evidence") or []) if isinstance(row, dict)]
     draft = _draft(state, evidence, notes)
+    # A 503 that survived the retries is not a missing category. The
+    # card withholds it as an API failure, which is a different reason
+    # from a draft that simply stored no category.
+    if any(note.startswith("The assess call failed") for note in notes):
+        return _assess_api_failure(state, notes)
     explanations, kinds = _per_atomic(state, evidence, draft, notes)
     # refute_kind describes a refutation. On a claim the gate did not
     # call refuted, that field is the model picking a verdict the table
@@ -248,7 +261,12 @@ def assess(state: dict) -> dict:
     # Set on every Unverifiable, including a thin table. A conflict still
     # has verdict None here; the non-blocking review turns that into
     # Unverifiable and writes its own reason. Blocking mode keeps None.
-    reason = gate_box.unverifiable_reason(state) if verdict == "Unverifiable" else ""
+    # A refuted core with no stored category is not a thin table. The
+    # reason names the blank, so a later assess run can fill it.
+    if CATEGORY_MISSING in notes:
+        reason = CATEGORY_MISSING
+    else:
+        reason = gate_box.unverifiable_reason(state) if verdict == "Unverifiable" else ""
     caveats, needs_human, extra_flags = _caption_effects(state, caveats, needs_human)
     packed = _pack(
         verdict=verdict,
@@ -274,6 +292,46 @@ def assess(state: dict) -> dict:
     )
     if extra_flags is not None:
         packed["red_flags"] = extra_flags
+    return packed
+
+
+def _assess_api_failure(state: dict, notes: list[str]) -> dict:
+    """Unverifiable, with the failure named. No False, Misleading, or True.
+
+    The model did not return a draft, so nothing is written to the LLM
+    cache. The sentence is added to the gate reasons the card already
+    shows. Image memory must not store this as a verdict to reuse: the
+    next copy of the file should be checked again, not told that an
+    API error decided it.
+    """
+    notes.append("The verdict is withheld because the assess call failed.")
+    reasons = [str(item) for item in (state.get("gate_reasons") or []) if str(item).strip()]
+    if ASSESS_API_FAILURE not in reasons:
+        reasons.append(ASSESS_API_FAILURE)
+    core = _core_id(state)
+    packed = _pack(
+        verdict="Unverifiable",
+        confidence=_confidence(state, "Unverifiable", core, _core_status(state)),
+        explanation=ASSESS_API_FAILURE,
+        true_version="",
+        correction=ASSESS_API_FAILURE,
+        what_we_found="",
+        caveats=[],
+        citations=[],
+        atomic_results=[
+            {
+                "atomic_id": aid,
+                "explanation": ASSESS_API_FAILURE,
+                "refute_kind": None,
+                "citations": [],
+            }
+            for aid in _atomic_ids(state)
+        ],
+        notes=notes,
+        needs_human=True,
+        unverifiable_reason="assess_api_error",
+    )
+    packed["gate_reasons"] = reasons
     return packed
 
 
@@ -310,6 +368,92 @@ def _failed_check(state: dict, notes: list[str]) -> dict:
     )
 
 
+def _core_fact_contradicted(state: dict) -> bool:
+    """True when a refuting row disagrees with the core's own figure or name.
+
+    The gate's refute match blanks numbers and dates, then still requires
+    the name and the verb, because a correction states a different figure.
+    The support match does the opposite: every core date, number, amount,
+    and percent has to appear. A row that passes the refute match and
+    fails that quantity check is contradicting the core's own figure,
+    not a side detail that left the figure intact.
+
+    A named entity is the same split. The support match requires the
+    core's name. When the rest of the claim still matches and the quote
+    names someone or something else, the refuted element is that name.
+    """
+    from misinfo_agent.prior_match import (
+        _entity_matches,
+        _has_quantity,
+        _parse_details,
+        _quantities_covered_relaxed,
+        _quote_and_sentence,
+        _relaxed_entity,
+        _strip_possessives,
+        core_support_matches,
+    )
+
+    core = _core_id(state)
+    core_text = gate_box._core_text(state, core)
+    core_bits = _parse_details(core_text)
+    entity = _relaxed_entity(core_text)
+    for row in _refute_rows(state, core):
+        quote = str(row.get("quote") or "")
+        passage = str(row.get("passage") or "")
+        haystack = _quote_and_sentence(quote, passage)
+        if _has_quantity(core_bits) and gate_box.refute_core_matches(
+            quote, core_text, passage=passage
+        ):
+            hay_bits = _parse_details(haystack)
+            if not _quantities_covered_relaxed(core_bits, hay_bits):
+                return True
+        if entity and _entity_replaced(quote, passage, core_text, entity, haystack):
+            return True
+    return False
+
+
+def _refute_rows(state: dict, core: str) -> list[dict]:
+    """Refuting evidence for the core. Provenance rows are the photo rule."""
+    found = []
+    for row in state.get("evidence") or []:
+        if not isinstance(row, dict):
+            continue
+        if row.get("provenance") is True:
+            continue
+        if str(row.get("atomic_id") or "A1") != core:
+            continue
+        if row.get("stance") != "refutes":
+            continue
+        found.append(row)
+    return found
+
+
+def _entity_replaced(quote: str, passage: str, core_text: str, entity: str, haystack: str) -> bool:
+    """True when the quote is about this claim and names a different entity.
+
+    Blanking the core's name leaves the verb and the figures. Those still
+    have to match, or a page about a different event would count. A quote
+    that still contains the core's name is not a replacement.
+    """
+    from misinfo_agent.prior_match import (
+        _entity_matches,
+        _parse_details,
+        _strip_possessives,
+        core_support_matches,
+    )
+
+    if _entity_matches(entity, _strip_possessives(haystack)):
+        return False
+    blanked = re.sub(rf"\b{re.escape(entity)}\b", " ", core_text, flags=re.IGNORECASE)
+    blanked = " ".join(blanked.split())
+    # Nothing left but the name. The row is a refutation of this claim,
+    # so a different name in the quote is the element that was refuted.
+    if blanked and not core_support_matches(quote, blanked, passage=passage, mode="relaxed"):
+        return False
+    names = _parse_details(haystack).get("names") or {}
+    return any(str(name).casefold() != entity.casefold() for name in names.values())
+
+
 def _verdict(state: dict, kinds: dict[str, str | None], notes: list[str]) -> tuple:
     """The label. Each branch is a rule. The model does not pick it.
 
@@ -333,16 +477,29 @@ def _verdict(state: dict, kinds: dict[str, str | None], notes: list[str]) -> tup
     # truth, or a quote out of context is Misleading.
     if core_status == "refuted" and kind in _FALSE_KINDS:
         return "False", weak, False
+    # wrong_detail is a side detail, and that stays Misleading. The
+    # flag is the one case where the rows contradict the core's own
+    # date, number, or name: that is the single_fact_wrong rule, and
+    # the stored category was the milder one. Off, this does not run.
+    if (
+        core_status == "refuted"
+        and kind == "wrong_detail"
+        and config.ASSESS_CORE_FACT_FALSE
+        and _core_fact_contradicted(state)
+    ):
+        notes.append(
+            f"{core} was stored as wrong_detail, but the refuted element is the core's "
+            "date, number, or name, so the verdict is False."
+        )
+        return "False", weak, False
     if core_status == "refuted" and kind in _MISLEADING_KINDS:
         return "Misleading", weak, False
-    # Refuted, but the draft never said which kind. False is the harsher
-    # label and it needs the explicit entirely_false mark. A missing mark
-    # must not become that harsher label by default.
+    # Refuted, and the draft stored no category. False needs an explicit
+    # entirely_false or single_fact_wrong. Misleading needs one of its
+    # four categories. Neither is inferred from a blank.
     if core_status == "refuted":
-        notes.append(
-            f"{core} is refuted but refute_kind was missing, so the verdict is Misleading rather than False."
-        )
-        return "Misleading", weak, False
+        notes.append(CATEGORY_MISSING)
+        return "Unverifiable", [], False
     others = _other_status(state, core)
     # The core and every other checkable part are supported. An empty
     # list of other parts is included: a single supported claim is True.
@@ -550,7 +707,9 @@ def _draft(state: dict, evidence: list[dict], notes: list[str]) -> _Draft | None
 
     No rows: the model would have nothing it is allowed to say, and the
     citation guard would drop whatever it invented. Skip the call.
-    A quota error propagates. Any other model failure becomes the template.
+    A quota error propagates. Any other model failure is not a draft and
+    is not cached: the caller withholds the verdict instead of filling
+    the card from the rows.
     """
     if not evidence:
         notes.append("No evidence rows, so the assess model was not called.")

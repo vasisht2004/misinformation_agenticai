@@ -872,9 +872,13 @@ def test_weak_refute_2_accepts_two_groups_and_caps_at_half(monkeypatch):
         card = assess(state)
     finally:
         clear_fake()
-    assert card["verdict"] == "Misleading"
-    assert card["confidence"] == config.WEAK_REFUTE_2_CONFIDENCE_CAP
-    assert config.WEAK_REFUTE_CAVEAT in card["caveats"]
+    # A blank category is withheld. The weak-refute cap applies only to a
+    # decided False or Misleading, so the monkeypatched 0.9 stands.
+    from misinfo_agent.assess import CATEGORY_MISSING
+    assert card["verdict"] == "Unverifiable"
+    assert card["unverifiable_reason"] == CATEGORY_MISSING
+    assert card["confidence"] == 0.9
+    assert config.WEAK_REFUTE_CAVEAT not in card["caveats"]
 
 
 def test_weak_refute_does_not_support_and_drops_an_off_topic_denial(monkeypatch):
@@ -929,10 +933,11 @@ def test_weak_refute_caps_confidence_and_maps_a_missing_kind(monkeypatch):
         out = assess(state)
     finally:
         clear_fake()
-    # Missing refute_kind stays Misleading. The live rule does not invent False.
-    assert out["verdict"] == "Misleading"
-    assert config.WEAK_REFUTE_CAVEAT in out["caveats"]
-    assert out["confidence"] <= config.WEAK_REFUTE_CONFIDENCE_CAP
+    # A blank category is Unverifiable, not Misleading and not False.
+    from misinfo_agent.assess import CATEGORY_MISSING
+    assert out["verdict"] == "Unverifiable"
+    assert out["unverifiable_reason"] == CATEGORY_MISSING
+    assert config.WEAK_REFUTE_CAVEAT not in out["caveats"]
 
 
 def test_ordinary_refute_is_not_capped_as_weak(monkeypatch):
@@ -1158,3 +1163,107 @@ def test_stored_f01_is_not_false_and_f02_stays_refuted():
     assert "official page may be outdated: interstatecouncil.mha.gov.in, undated" in _joined(f01)
     f02 = gate(by_id["f02"]["state"])
     assert f02["atomic_status"]["A1"] == "refuted"
+
+
+def test_calibration_flags_ship_the_replay_winners():
+    assert config.TRUE_BAR_RELAXED is False
+    assert config.SHARED_SOURCE_IGNORE_QUOTES is False
+    assert config.TIER_FIXES is True
+    assert config.G1_TABLE_EXT is True
+
+
+def test_g1_extension_adds_npci_and_pib_for_union_claims(monkeypatch):
+    monkeypatch.setattr(config, "TIER1_SINGLE_REFUTE", False)
+    monkeypatch.setattr(config, "G1_TABLE_EXT", False)
+    npci_claim = "NPCI launched UPI in 2016."
+    npci = [_row(1, "npci.org.in", "supports", 1, host="npci.org.in", quote=npci_claim)]
+    assert gate(_about(npci_claim, npci))["atomic_status"]["A1"] == "insufficient"
+    ministry = "The Ministry of Health banned the drug."
+    pib = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=ministry)]
+    assert gate(_about(ministry, pib))["atomic_status"]["A1"] == "insufficient"
+    scheme = "The government scheme pays farmers six thousand rupees."
+    pib_scheme = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=scheme)]
+    assert gate(_about(scheme, pib_scheme))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "G1_TABLE_EXT", True)
+    assert gate(_about(npci_claim, npci))["atomic_status"]["A1"] == "supported"
+    assert "npci.org.in" in _joined(gate(_about(npci_claim, npci)))
+    assert gate(_about(ministry, pib))["atomic_status"]["A1"] == "supported"
+    assert gate(_about(scheme, pib_scheme))["atomic_status"]["A1"] == "supported"
+    # A PIB page about a fare is still not the body that claim is about.
+    fare = "The fare is ten rupees."
+    other = [_row(1, "pib.gov.in", "supports", 1, host="pib.gov.in", quote=fare)]
+    assert gate(_about(fare, other))["atomic_status"]["A1"] == "insufficient"
+
+
+def test_tier_fixes_count_named_hosts_as_tier_2(monkeypatch):
+    from misinfo_agent.investigate import credibility_tier
+
+    monkeypatch.setattr(config, "TIER_FIXES", False)
+    claim = "RBI banned the note."
+    rows = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "boomlive.in", "supports", 4, host="boomlive.in", quote=claim),
+    ]
+    assert gate(_about(claim, rows))["atomic_status"]["A1"] == "insufficient"
+    assert credibility_tier("https://time.com/story") == 3
+    assert credibility_tier("https://www.abc.net.au/news/story") == 3
+    monkeypatch.setattr(config, "TIER_FIXES", True)
+    assert gate(_about(claim, rows))["atomic_status"]["A1"] == "supported"
+    assert credibility_tier("https://time.com/story") == 2
+    assert credibility_tier("https://www.abc.net.au/news/story") == 2
+    assert credibility_tier("https://www.boomlive.in/fact-check") == 2
+    # A host that is not on the list keeps the tier written on the row.
+    other = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "example.org", "supports", 4, host="example.org", quote=claim),
+    ]
+    assert gate(_about(claim, other))["atomic_status"]["A1"] == "insufficient"
+
+
+def test_relaxed_core_bar_needs_no_tier_1_to_3_refute(monkeypatch):
+    claim = "RBI banned the note."
+    pair = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "blogspot.com", "supports", 4, quote=claim),
+    ]
+    # Two groups, only one tier 1-2. The strict bar does not pass.
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", True)
+    opened = gate(_about(claim, pair))
+    assert opened["atomic_status"]["A1"] == "supported"
+    # A tier 3 denial blocks only the relaxed path.
+    denied = pair + [_row(3, "example.org", "refutes", 3, host="example.org", quote=claim)]
+    assert gate(_about(claim, denied))["atomic_status"]["A1"] == "insufficient"
+    # Two tier 1-2 groups still pass with that denial. The strict bar is unchanged.
+    strong = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+        _row(3, "example.org", "refutes", 3, host="example.org", quote=claim),
+    ]
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", False)
+    assert gate(_about(claim, strong))["atomic_status"]["A1"] == "supported"
+    monkeypatch.setattr(config, "TRUE_BAR_RELAXED", True)
+    assert gate(_about(claim, strong))["atomic_status"]["A1"] == "supported"
+
+
+def test_shared_source_can_ignore_text_inside_quotation_marks(monkeypatch):
+    claim = "RBI banned the note."
+    copied = "the reserve bank banned the old note from circulation on monday morning"
+    pair = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+    ]
+    pair[0]["passage"] = f'The desk wrote "{copied}" and stopped.'
+    pair[1]["passage"] = f'A copy: "{copied}" today.'
+    # The shared run is inside quotation marks, so the two newsrooms merge.
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "insufficient"
+    monkeypatch.setattr(config, "SHARED_SOURCE_IGNORE_QUOTES", True)
+    assert gate(_about(claim, pair))["atomic_status"]["A1"] == "supported"
+    # A wire credit is not a quotation. It still makes the two pages one source.
+    wire = [
+        _row(1, "bbc.com", "supports", 2, quote=claim),
+        _row(2, "reuters.com", "supports", 2, quote=claim),
+    ]
+    wire[0]["passage"] = "PTI reported the order."
+    wire[1]["passage"] = "The copy was credited to PTI."
+    assert gate(_about(claim, wire))["atomic_status"]["A1"] == "insufficient"

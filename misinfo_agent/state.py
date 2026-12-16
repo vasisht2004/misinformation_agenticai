@@ -85,7 +85,8 @@ class ClaimState(TypedDict, total=False):
     # The verdict does not. A forward can shout and still be true, and a
     # quiet one can still be false. Shape: urgency_words, share_request,
     # forwarded_label, caps_ratio, exclaim_count, emoji_count,
-    # authority_mentions, conspiracy_phrases, certainty_words.
+    # authority_mentions, conspiracy_phrases, certainty_words, and
+    # matched_spans (the exact substrings that triggered each sign).
     style_signals: dict
     # Box 1–2. Quality check outcome. A failed check stops the run before any LLM call.
     quality: dict
@@ -152,6 +153,12 @@ class ClaimState(TypedDict, total=False):
     # pHash, never on pixels. None when this is not an image or nothing
     # was close enough. A decided verdict on that row can be reused.
     image_memory_hit: dict | None
+    # Box 5. A small pattern-layer dict: a tight rumour family, and sometimes
+    # an Out-of-context photo hint. The query vector that found them is not
+    # stored. Empty when the layer is off, the files are missing, or nothing
+    # cleared both cutoffs. The verdict, the gate and the confidence score
+    # do not read this.
+    patterns: dict
     # Box 6. The single highest-cosine hit, including the archive verdict
     # and true_version. Empty when memory returned nothing. Assess reads
     # this on an exact fresh prior and shows it to the draft on a similar

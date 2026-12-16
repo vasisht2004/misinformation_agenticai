@@ -452,7 +452,7 @@ def test_empty_explanation_uses_the_evidence_template():
     assert out["correction_message"]
 
 
-def test_llm_failure_uses_the_template():
+def test_llm_failure_withholds_the_verdict():
     state = _ready(
         [_refutes(1, "a.com", 1, quote="The claim is false."), _refutes(2, "b.com", 2)],
         [_claim("A1", "A cure claim.", core=True)],
@@ -463,12 +463,36 @@ def test_llm_failure_uses_the_template():
 
     set_fake(fake)
     out = assess(state)
-    assert "[E1]" in out["explanation"]
-    assert "The claim is false." in out["explanation"]
     assert any("assess call failed" in note for note in out["assess_notes"])
-    # False needs the model to say entirely_false. A failed call did not
-    # say it, so the harsher label is not assumed.
-    assert out["verdict"] == "Misleading"
+    # A failed call did not name a refute_kind. That must not become
+    # Misleading, and it must not become False either.
+    assert out["verdict"] == "Unverifiable"
+    assert out["verdict"] not in {"False", "Misleading", "True"}
+    assert "Assessment step failed (API error), verdict withheld" in out["gate_reasons"]
+    assert all(item["refute_kind"] is None for item in out["atomic_results"])
+
+
+def test_assess_503_is_unverifiable_and_not_cached(monkeypatch, tmp_path):
+    """A 503 that has finished its retries is not stored as a draft."""
+    monkeypatch.setattr(config, "LLM_CACHE", True)
+    monkeypatch.setattr(config, "LLM_CACHE_DIR", tmp_path / "llm")
+    state = _ready(
+        [_refutes(1, "a.com", 1, quote="The claim is false."), _refutes(2, "b.com", 2)],
+        [_claim("A1", "A cure claim.", core=True)],
+    )
+
+    def fake(prompt, schema, images):
+        # call_structured surfaces a 503 that survived the backoff as
+        # LLMError. The fake is that already-retried failure.
+        raise LLMError("assess", "503 UNAVAILABLE")
+
+    set_fake(fake)
+    out = assess(state)
+    assert out["verdict"] == "Unverifiable"
+    assert "Assessment step failed (API error), verdict withheld" in out["gate_reasons"]
+    cache = tmp_path / "llm"
+    written = list(cache.rglob("*")) if cache.exists() else []
+    assert written == []
 
 
 def test_reuse_prior_does_not_call_the_model():
@@ -613,6 +637,140 @@ def test_a_refuted_claim_keeps_its_kind_and_its_correction():
     assert out["correction_message"] == "The cure does not work."
     assert out["what_we_found"] == ""
     assert out["atomic_results"][0]["refute_kind"] == "entirely_false"
+
+
+def test_core_fact_flag_promotes_only_the_core_element(monkeypatch):
+    assert config.ASSESS_CORE_FACT_FALSE is True
+    rows = [
+        _refutes(1, "a.com", 1, quote="The Reserve Bank of India was established in 1935."),
+        _refutes(2, "b.com", 2, quote="The Reserve Bank of India was established in 1935."),
+    ]
+    claim = "The Reserve Bank of India was established in 1947."
+    state = _ready(rows, [_claim("A1", claim, core=True)], claim=claim)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The bank was established in 1935, not 1947 [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    # Off, the stored category stands. The year is a side detail to the rule.
+    monkeypatch.setattr(config, "ASSESS_CORE_FACT_FALSE", False)
+    assert assess(state)["verdict"] == "Misleading"
+    monkeypatch.setattr(config, "ASSESS_CORE_FACT_FALSE", True)
+    assert assess(state)["verdict"] == "False"
+    # The year is still in the quote. A different complaint is not the core figure.
+    side_rows = [
+        _refutes(
+            1, "a.com", 1,
+            quote="The Reserve Bank of India was established in 1947, but the crowd was small.",
+        ),
+        _refutes(
+            2, "b.com", 2,
+            quote="The Reserve Bank of India was established in 1947. The building was not new.",
+        ),
+    ]
+    side = _ready(side_rows, [_claim("A1", claim, core=True)], claim=claim)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The year is right and the crowd is not [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    assert assess(side)["verdict"] == "Misleading"
+    # The name itself is the element. NPCI is not RBI.
+    named = "RBI launched the scheme."
+    name_rows = [
+        _refutes(1, "a.com", 1, quote="NPCI launched the scheme."),
+        _refutes(2, "b.com", 2, quote="NPCI launched the scheme."),
+    ]
+    name_state = _ready(name_rows, [_claim("A1", named, core=True)], claim=named)
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "NPCI launched it, not RBI [E1].",
+                "refute_kind": "wrong_detail",
+            }
+        ]
+    )
+    assert assess(name_state)["verdict"] == "False"
+
+
+def test_a_refuted_core_with_no_category_is_withheld():
+    from misinfo_agent.assess import CATEGORY_MISSING
+    from scripts.replay_gate import replay_verdict
+
+    state = _ready(
+        [_refutes(1, "a.com", 1), _refutes(2, "b.com", 2)],
+        [_claim("A1", "The cure works.", core=True)],
+    )
+    _draft(
+        [
+            {
+                "atomic_id": "A1",
+                "explanation": "The sources disagree with the claim [E1].",
+                "refute_kind": None,
+            }
+        ]
+    )
+    out = assess(state)
+    assert out["verdict"] == "Unverifiable"
+    assert out["unverifiable_reason"] == CATEGORY_MISSING
+    assert out["needs_human"] is False
+    # The replay names the same blank and keeps it out of a score.
+    gated = {
+        "gate": state["gate"],
+        "gate_reasons": list(state.get("gate_reasons") or []),
+        "atomic_status": dict(state.get("atomic_status") or {}),
+    }
+    stored = {**state, "atomic_results": [{"atomic_id": "A1", "refute_kind": None}]}
+    assert replay_verdict(stored, gated) == "needs assess"
+
+
+def test_canonical_thread_stays_the_one_with_the_published_pages(monkeypatch):
+    from scripts import replay_gate
+
+    published = {
+        "art1": {
+            "article_id": "art1",
+            "verdict": "Unverifiable",
+            "confidence": 0.9,
+            "evidence": [{"id": "E1"}],
+        }
+    }
+    monkeypatch.setattr(replay_gate, "_blocked_rows", lambda: published)
+    # An assess rewrite changes the verdict and the confidence. A later
+    # empty thread still stores the published label. The pages decide.
+    records = [
+        {
+            "tag": "eval/runs",
+            "kind": "50",
+            "gold_id": "art1",
+            "checkpoint_id": "2-empty",
+            "stored": "Unverifiable",
+            "state": {"verdict": "Unverifiable", "confidence": 0.9, "evidence": []},
+        },
+        {
+            "tag": "eval/runs",
+            "kind": "50",
+            "gold_id": "art1",
+            "checkpoint_id": "1-pages",
+            "stored": "False",
+            "state": {
+                "verdict": "False",
+                "confidence": 0.2,
+                "evidence": [{"id": "E1"}],
+            },
+        },
+    ]
+    claims, _facts = replay_gate._canonical(records)
+    assert [item["checkpoint_id"] for item in claims] == ["1-pages"]
 
 
 def test_a_withheld_verdict_uses_the_same_template():

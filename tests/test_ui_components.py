@@ -19,10 +19,12 @@ from app.components import (
     card_html,
     esc,
     evidence_html,
+    explanation_html,
     image_prompt_html,
     image_too_large,
     load_fixture,
     quota_html,
+    review_nav_label,
     safe_href,
     search_banner_text,
     stepper_html,
@@ -141,9 +143,12 @@ def test_fixtures_cover_the_named_cards():
     lean = load_fixture("unverifiable_lean")
     assert lean.get("unverifiable_reason") == "no_credible_record"
     assert isinstance(lean.get("model_lean"), dict)
-    lean_html = card_html(view_model(lean))
-    assert "Model lean (not a verdict)" in lean_html
-    assert "Gemini's guess from memory. No sources." in lean_html
+    lean_model = view_model(lean)
+    assert isinstance(lean_model.get("model_lean"), dict)
+    lean_html = card_html(lean_model)
+    assert "Model lean (not a verdict)" not in lean_html
+    assert "Gemini's guess from memory" not in lean_html
+    assert "fl-lean" not in lean_html
     assert "No two independent credible sources were found." in lean_html
     seen = load_fixture("seen_before")
     assert seen.get("route") == "reuse_prior"
@@ -242,25 +247,80 @@ def test_unverifiable_has_reason_instead_of_a_ring():
         assert "evidence strength" in decided
 
 
-def test_evidence_lean_sits_above_the_model_lean():
+def test_evidence_lean_stays_and_the_model_guess_is_not_drawn():
     rows = [
         {"id": "E1", "url": "https://a.example/1", "netloc": "a.example", "tier": 3, "stance": "refutes", "group_id": "G1"},
         {"id": "E2", "url": "https://a.example/2", "netloc": "a.example", "tier": 3, "stance": "refutes", "group_id": "G1"},
         {"id": "E3", "url": "https://b.example/1", "netloc": "b.example", "tier": 4, "stance": "refutes", "group_id": "G2"},
         {"id": "E4", "url": "https://c.example/1", "netloc": "c.example", "tier": 4, "stance": "refutes", "group_id": "G3"},
     ]
-    html = card_html(view_model({
+    model = view_model({
         "verdict": "Unverifiable",
         "evidence": rows,
         "model_lean": {"label": "False", "confidence": 0.4},
-    }))
+    })
+    # Stored for evaluation. The card does not print it.
+    assert model["model_lean"] == {"label": "False", "confidence": 0.4}
+    html = card_html(model)
     assert "Sources lean FALSE: 3 independent groups refute, 0 support (all tier 3-4)" in html
-    assert html.index("fl-src-lean") < html.index("fl-lean")
-    assert "Model lean (not a verdict)" in html
+    assert "Model lean (not a verdict)" not in html
+    assert "Gemini's guess from memory" not in html
+    assert "fl-lean" not in html
+    assert ".fl-lean" not in CSS
     assert "border: 1px solid" in CSS.split(".fl-src-lean")[1].split("}")[0]
-    assert "dashed" in CSS.split(".fl-lean")[1].split("}")[0]
     decided = card_html(view_model({"verdict": "False", "confidence": 0.8, "evidence": rows}))
     assert "Sources lean" not in decided
+
+
+def test_downloads_omit_model_lean_and_the_stance_chart_is_gone():
+    """The guess stays on the card dict. The download and the page do not show it.
+
+    Tier chips stay because they filter the evidence list, not a chart.
+    """
+    from misinfo_agent.reporting import report_json, report_markdown
+
+    import misinfo_agent.config as config
+
+    previous = config.RECORD_SUBMISSIONS
+    from app import streamlit_app as app
+
+    config.RECORD_SUBMISSIONS = previous
+    card = {
+        "claim": "A secret press will replace the notes.",
+        "verdict": "Unverifiable",
+        "confidence": 0.4,
+        "explanation": "No two sources agreed.",
+        "model_lean": {"label": "False", "confidence": 0.58},
+        "evidence": [{
+            "id": "E1",
+            "tier": 4,
+            "stance": "neutral",
+            "group_id": "blog.example",
+            "quote": "A message claims a secret press.",
+            "link": "https://blog.example/note",
+        }],
+    }
+    payload = report_json(card)
+    markdown = report_markdown(card)
+    assert "model_lean" not in payload
+    assert "0.58" not in payload
+    assert "Model lean" not in markdown
+    assert "Gemini's guess" not in markdown
+    page = Path("app/streamlit_app.py").read_text(encoding="utf-8")
+    assert "Independent groups" not in page
+    assert "stance_tier_rows" not in page
+    assert "components.lean_html" not in page
+    assert "tier_filter" in page
+    kept = app._filter_rows(
+        [
+            {"id": "E1", "stance": "refutes", "tier": 1},
+            {"id": "E2", "stance": "refutes", "tier": 4},
+        ],
+        ["Refutes"],
+        ["Tier 1"],
+        "",
+    )
+    assert [row["id"] for row in kept] == ["E1"]
 
 
 def test_unverifiable_correction_quotes_what_we_found():
@@ -325,7 +385,8 @@ def test_states_29_card_hides_the_weak_match_and_does_not_contradict_itself():
     assert "evidence strength" not in html
     assert "No two independent credible sources were found." in html
     assert "Sources lean FALSE: 3 independent groups refute, 0 support (all tier 3-4)" in html
-    assert html.index("fl-src-lean") < html.index("fl-lean")
+    assert "Model lean (not a verdict)" not in html
+    assert "fl-lean" not in html
     assert "not confirmed" not in html.lower()
     assert (
         "Not enough credible sources to decide. What the sources we found say: "
@@ -611,6 +672,120 @@ def test_image_section_escapes_and_stays_off_text_cards():
     assert "unknown source" in sparse
     assert "Undated matches" in sparse
     assert "Image check" in card_html(view_model({"input_type": "image", "verdict": "Other"}))
+
+
+def test_explanation_chips_are_same_page_anchors():
+    # A query builder used to be written straight into the chip. Streamlit
+    # opens that in a new tab, so the chip must ignore it.
+    html = explanation_html(
+        "Founded in 1935 [E1]. A second source agrees [E2]. Invented [E9]. <script>",
+        ["E1", "E2"],
+        lambda ident: f"?page=check&cite={ident}#ev-{ident}",
+    )
+    assert html.count("target='_self'") == 2
+    assert "href='#ev-E1'" in html
+    assert "href='#ev-E2'" in html
+    assert "cite=" not in html
+    assert "?page=" not in html
+    assert "href='#ev-E9'" not in html
+    assert "[E9]" in html
+    assert "<script>" not in html
+    assert "&lt;script&gt;" in html
+    assert review_nav_label(0) == "Review queue"
+    assert review_nav_label(3) == "Review queue :red-badge[3]"
+    assert review_nav_label("nope") == "Review queue"
+
+
+def test_card_citations_stay_on_the_page_and_sources_open_a_new_tab():
+    html = card_html(
+        view_model({
+            "verdict": "True",
+            "explanation": "The Reserve Bank was established in 1935 [E1].",
+            "evidence": [{
+                "id": "E1",
+                "url": "https://www.rbi.org.in/",
+                "netloc": "rbi.org.in",
+                "tier": 1,
+                "stance": "supports",
+                "quote": "1935",
+                "passage": "established in 1935",
+                "group_id": "rbi.org.in",
+                "date": "2020-01-01",
+            }],
+        }),
+        cite_href=lambda ident: f"?cite={ident}#ev-{ident}",
+    )
+    assert "href='#ev-E1'" in html
+    assert "target='_self'" in html
+    assert "cite=" not in html
+    assert 'target="_blank"' in html
+    assert 'rel="noopener noreferrer"' in html
+    assert "id='ev-E1'" in html
+
+
+def test_nav_is_session_buttons_and_target_highlights_the_row():
+    assert "#ev-E1:target" in CSS
+    assert ".fl-ev:target" in CSS
+    for key in ("nav_check", "nav_review", "nav_history", "nav_how"):
+        assert f".st-key-{key}" in CSS
+    page = Path("app/streamlit_app.py").read_text(encoding="utf-8")
+    assert "tabs_html" not in page
+    for key in ("nav_check", "nav_review", "nav_history", "nav_how"):
+        assert f'"{key}"' in page
+    assert "st.button(shown, key=key" in page
+    assert 'st.query_params["page"]' in page
+    assert "_query_value(\"cite\")" not in page
+    assert "cite=" not in page
+
+
+def test_nav_buttons_keep_the_session_and_a_deep_link():
+    # Importing the page turns submission recording off. Put it back so
+    # this test does not change what later tests see.
+    import misinfo_agent.config as config
+
+    previous = config.RECORD_SUBMISSIONS
+    from streamlit.testing.v1 import AppTest
+
+    from app import streamlit_app as app
+
+    config.RECORD_SUBMISSIONS = previous
+    original_count = app._pending_count
+
+    script = """
+import streamlit as st
+from app import streamlit_app as app
+
+app._pending_count = lambda: 3
+app._chrome(app._fixture())
+if "kept" not in st.session_state:
+    st.session_state["kept"] = "card"
+"""
+    try:
+        at = AppTest.from_string(script)
+        at.query_params["page"] = "history"
+        at.run(timeout=30)
+        assert not at.exception
+        assert at.button(key="nav_history").proto.type == "primary"
+        assert at.button(key="nav_check").proto.type == "secondary"
+        assert at.button(key="nav_review").label == "Review queue :red-badge[3]"
+        at.button(key="nav_how").click().run(timeout=30)
+        assert at.query_params["page"] == "how"
+        assert at.session_state["kept"] == "card"
+        assert at.button(key="nav_how").proto.type == "primary"
+
+        booked = AppTest.from_string(script)
+        booked.query_params["page"] = "check"
+        booked.query_params["fixture"] = "true"
+        booked.run(timeout=30)
+        assert not booked.exception
+        assert booked.button(key="nav_review").label == "Review queue"
+        booked.button(key="nav_history").click().run(timeout=30)
+        assert booked.query_params["page"] == "history"
+        assert booked.query_params["fixture"] == "true"
+        assert booked.session_state["kept"] == "card"
+    finally:
+        app._pending_count = original_count
+        config.RECORD_SUBMISSIONS = previous
 
 
 def test_image_tab_copy_keeps_the_ten_megabyte_limit():

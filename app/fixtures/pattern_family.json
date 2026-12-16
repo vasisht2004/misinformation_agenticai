@@ -1,0 +1,49 @@
+{
+  "claim": "Chandrayaan-3 landed on the Moon in 2019.",
+  "verdict": "False",
+  "confidence": 0.9707,
+  "priority": "Low",
+  "route": "investigate",
+  "decision": "store",
+  "gate": "sufficient",
+  "red_flags": [
+    "Miracle or absolute claim"
+  ],
+  "explanation": "Recorded from the cache-only pattern check. The verdict was already decided before this section was written.",
+  "evidence": [],
+  "suspicious": {
+    "warning_signs": [
+      {
+        "label": "Miracle or absolute claim",
+        "text": ""
+      }
+    ],
+    "family": {
+      "family_id": 608,
+      "name": "Videos capture space views from Chandrayaan-3",
+      "size": 91,
+      "first_year": 2019,
+      "n_distinct_years": 4,
+      "manipulation_type": "Out of context",
+      "share": 0.7802197802197802,
+      "cosine": 0.7286838398367114,
+      "examples": [
+        {
+          "site": "newsmeter",
+          "date": "2023-08-08",
+          "url": "https://newsmeter.in/fact-check/chandrayaan-3-yet-to-land-on-moon-news-reports-about-finding-water-untrue-716114",
+          "true_version": "Chandrayaan-3 entered lunar orbit but has not yet landed or discovered water; the scheduled soft landing date is August 23, 2023."
+        },
+        {
+          "site": "newsmeter",
+          "date": "2023-08-25",
+          "url": "https://newsmeter.in/fact-check/old-animated-video-shared-as-nasa-footage-of-chandrayaan-3-moon-landing-716951",
+          "true_version": "The video is an animated depiction of the Apollo 11 moon landing created by YouTube channel Hazegrayart in 2021."
+        }
+      ]
+    },
+    "photo_tip": "",
+    "footer": "These are warning signs from past fact-checks, not the verdict."
+  },
+  "search_status": "ran"
+}

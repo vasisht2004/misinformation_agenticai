@@ -4,14 +4,18 @@ Rules only. No model call and no fetch. Box 7 has already assigned the
 tier, the independent group, and the stance. This box counts those
 groups. It does not re-decide what a page said.
 
-A claim is enough when two independent groups take the same side and at
-least one of them is tier 1 or 2. One credible voice on the other side
-does not block that, unless it is a large minority or a tier 1 source.
-TRUE_NEEDS_CORE_MATCH and TIER1_SINGLE_REFUTE tighten the core only.
-With both off, the counts below are the older rule, unchanged.
+A side claim is enough when two independent groups take the same side
+and at least one of them is tier 1 or 2. The core, while
+TRUE_NEEDS_CORE_MATCH is on, is supported only by two independent tier
+1-2 groups whose quotes match the claim. One credible voice on the
+other side does not block a result, unless it is a large minority or a
+tier 1 source. TIER1_SINGLE_REFUTE tightens a core denial only.
+TIER_FIXES and G1_TABLE_EXT are on. TRUE_BAR_RELAXED and
+SHARED_SOURCE_IGNORE_QUOTES stay off: the replay made new wrong labels
+with each of them. Off, a path does not change a count.
 GATE_WEAK_REFUTE, GATE_PRIMARY_SOURCE, GATE_SHARED_SOURCE, and
-GATE_EVIDENCE_SCORE are extra paths. Each is off unless a study turned
-it on. Off, they do not change a count.
+GATE_EVIDENCE_SCORE are the older extra paths. The first three are on.
+The evidence score stays off. Off, a path does not change a count.
 A picture claim can be refuted by text and cannot be confirmed by it:
 the text never saw the file.
 
@@ -364,19 +368,18 @@ def _judge(state: dict, atomic: dict, *, drop_after: bool) -> tuple[str, list[st
     picture = _picture(state, text)
     # The core needs two tier 1-2 supporters. A side claim, and the core
     # when the flag is off, still accepts one credible group plus any
-    # second independent group.
+    # second independent group. TRUE_BAR_RELAXED adds a second way
+    # through for the core only: two groups, one of them tier 1-2, and
+    # no refute group of tier 1-3. The two-tier-1-2 bar still passes.
     strict_support = config.TRUE_NEEDS_CORE_MATCH and _is_core(state, aid)
     # `basis` is the pre-cap grouping. Capping an old support must not
     # turn a claim this branch would have confirmed into an open one.
     basis_support = basis["support"]
     basis_support_c = basis["support_credible"]
-    supported = (
-        len(basis_support_c) >= 2 and not picture and not stale_support
-        if strict_support
-        else len(basis_support) >= 2 and len(basis_support_c) >= 1 and not picture and not stale_support
-    )
+    how = _support_how(basis, groups, strict=strict_support)
+    supported = bool(how) and not picture and not stale_support
     if supported:
-        if strict_support:
+        if how == "strict":
             line = (
                 f"{aid} is supported: {len(basis_support_c)} independent tier 1 or 2 groups support it."
             )
@@ -435,11 +438,7 @@ def _judge(state: dict, atomic: dict, *, drop_after: bool) -> tuple[str, list[st
             # Two full matches of the same event. Text still cannot do this.
             return "supported", photo_lines + reasons, detail_ids
 
-    picture_support = (
-        len(basis_support_c) >= 2
-        if strict_support
-        else len(basis_support) >= 2 and len(basis_support_c) >= 1
-    )
+    picture_support = bool(_support_how(basis, groups, strict=strict_support))
     if picture and picture_support:
         # Text can still refute this claim, which is why the refute
         # branch above is allowed to win. It must not confirm the file.
@@ -485,8 +484,73 @@ def _rows(evidence, atomic_id: str, *, drop_after: bool) -> list[dict]:
         # an ordinary false claim instead of out of context.
         if row.get("provenance") is True:
             continue
-        kept.append(row)
+        kept.append(_tier_fix_row(row))
     return kept
+
+
+def _tier_fix_applies(row: dict) -> bool:
+    """True when this row's host is on the calibration tier-2 list."""
+    if not config.TIER_FIXES:
+        return False
+    host = str(row.get("netloc") or row.get("host") or "").strip().lower()
+    if not host:
+        url = str(row.get("url") or "")
+        if "://" in url:
+            host = url.split("/")[2].strip().lower()
+    host = host.split(":")[0]
+    if host.startswith("www."):
+        host = host[4:]
+    if not host:
+        return False
+    for name in config.TIER_FIX_HOSTS:
+        if host == name or host.endswith("." + name):
+            return True
+    return False
+
+
+def _tier_fix_row(row: dict) -> dict:
+    """Copy a row and count a calibration host as tier 2.
+
+    The stored evidence keeps the tier box 7 wrote. A replay has to see
+    the tier a new run would assign, and it must not rewrite the
+    checkpoint. A host that is not on the list keeps the stored number.
+    """
+    if not _tier_fix_applies(row):
+        return row
+    copied = dict(row)
+    copied["tier"] = 2
+    return copied
+
+
+def _support_how(basis: dict, groups: dict, *, strict: bool) -> str:
+    """Which support bar the counts clear, or "" when they do not.
+
+    "strict" is two independent tier 1-2 groups. That is the core bar
+    while TRUE_NEEDS_CORE_MATCH is on. "ordinary" is the side-claim bar,
+    and the core bar when that flag is off: two groups, at least one
+    tier 1-2. "relaxed" is the calibration path, core only: two groups,
+    at least one tier 1-2, and no refute group of tier 1-3. The strict
+    bar is checked first, so a tier 1-3 denial does not take away a
+    support that two tier 1-2 groups already earned.
+    """
+    support_n = len(basis["support"])
+    credible_n = len(basis["support_credible"])
+    if strict and credible_n >= 2:
+        return "strict"
+    if strict and config.TRUE_BAR_RELAXED:
+        blocking = [
+            name
+            for name in groups["refute"]
+            if groups["tier"].get(name, 4) <= 3
+        ]
+        if support_n >= 2 and credible_n >= 1 and not blocking:
+            return "relaxed"
+        return ""
+    if strict:
+        return ""
+    if support_n >= 2 and credible_n >= 1:
+        return "ordinary"
+    return ""
 
 
 def _groups(rows: list[dict]) -> dict:
@@ -715,7 +779,7 @@ def _photo_groups(state: dict) -> dict | None:
                 "tier": 4,
             },
         )
-        tier = _tier(match)
+        tier = 2 if _tier_fix_applies(match) else _tier(match)
         item["tier"] = min(item["tier"], tier)
         early = is_dated_earlier(match, event)
         stance = match.get("stance")
@@ -1346,22 +1410,80 @@ def _group_tier_is_primary(rows: list[dict], name: str) -> bool:
 
 
 def _host_is_body(host: str, claim_text: str) -> bool:
-    """True when the claim names the office that publishes this host."""
-    names = _body_names(host)
-    if not names or not claim_text:
+    """True when the claim names the office that publishes this host.
+
+    With G1_TABLE_EXT, a PIB page is also that office when the claim is
+    about the Union government, a central ministry, or a central scheme.
+    The sentence does not have to say "Press Information Bureau". A page
+    about a different event still fails the quote match in _primary_host.
+    """
+    if not claim_text:
         return False
+    names = _body_names(host)
     for name in names:
         if " " in name or len(name) >= 4:
             if re.search(rf"\b{re.escape(name)}\b", claim_text, flags=re.IGNORECASE):
                 return True
         elif re.search(rf"\b{re.escape(name)}\b", claim_text):
             return True
+    if config.G1_TABLE_EXT and _is_pib_host(host) and _pib_covers_claim(claim_text):
+        return True
+    return False
+
+
+def _is_pib_host(host: str) -> bool:
+    key = _bare_host(host)
+    return key == "pib.gov.in" or key.endswith(".pib.gov.in")
+
+
+# How a sentence names the Union, a central ministry, or a central scheme.
+# These are the public phrases, not strings taken from one eval claim.
+# "scheme" alone is not enough: a Ponzi scheme is not a central scheme.
+_UNION_GOVERNMENT = re.compile(
+    r"\bunion government\b|\bgovernment of india\b|\bcentral government\b|\bgovt\.? of india\b",
+    re.IGNORECASE,
+)
+_CENTRAL_MINISTRY = re.compile(r"\bministry of\b|\bunion minister\b|\bcentral ministry\b", re.IGNORECASE)
+_CENTRAL_SCHEME = re.compile(
+    r"\b(?:central|union|government)\s+scheme\b"
+    r"|\bscheme of the (?:union|central )?government\b"
+    r"|\byojana\b",
+    re.IGNORECASE,
+)
+
+
+def _pib_covers_claim(claim_text: str) -> bool:
+    """True when PIB is the press office for the body the claim is about.
+
+    A named ministry or department from the G1 table counts even when the
+    sentence uses that office's full name and never says "ministry of".
+    A department that is not in the table does not, so "department of the
+    company" is not a central ministry.
+    """
+    if _UNION_GOVERNMENT.search(claim_text) or _CENTRAL_MINISTRY.search(claim_text):
+        return True
+    if _CENTRAL_SCHEME.search(claim_text):
+        return True
+    for names in config.PRIMARY_BODY_NAMES.values():
+        for name in names:
+            if not re.search(r"\b(ministry|department)\b", name, flags=re.IGNORECASE):
+                continue
+            if re.search(rf"\b{re.escape(name)}\b", claim_text, flags=re.IGNORECASE):
+                return True
     return False
 
 
 def _body_names(host: str) -> tuple[str, ...]:
     key = _bare_host(host)
-    table = config.PRIMARY_BODY_NAMES
+    names = _names_for(config.PRIMARY_BODY_NAMES, key)
+    # The extra table is empty for every host except NPCI. Off, the
+    # lookup is not read, so the shipped G1 names stay the only names.
+    if config.G1_TABLE_EXT:
+        names = names + _names_for(config.G1_EXT_BODY_NAMES, key)
+    return names
+
+
+def _names_for(table: dict, key: str) -> tuple[str, ...]:
     if key in table:
         return tuple(table[key])
     for known, names in table.items():
@@ -1443,17 +1565,25 @@ def _quoted_shingles(row: dict) -> set[str]:
     A span in quotation marks inside the passage is the other place a
     copied sentence shows up. The rest of the article can share a topic
     without being the same release.
+
+    SHARED_SOURCE_IGNORE_QUOTES leaves out every span that sits inside
+    quotation marks. Two outlets that only quote the same rumour are not
+    one release. The evidence quote is still read, after those spans are
+    removed. A quoted span in the passage is not a run on its own.
     """
     width = int(config.GATE_SHARED_QUOTE_WORDS)
     texts = []
     quote = str(row.get("quote") or "").strip()
+    if config.SHARED_SOURCE_IGNORE_QUOTES:
+        quote = _QUOTE_DROP.sub(" ", quote).strip()
     if len(_words(quote)) >= width:
         texts.append(quote)
-    passage = str(row.get("passage") or "")
-    for match in _QUOTED_SPAN.finditer(passage):
-        span = match.group(1) or match.group(2) or ""
-        if len(_words(span)) >= width:
-            texts.append(span)
+    if not config.SHARED_SOURCE_IGNORE_QUOTES:
+        passage = str(row.get("passage") or "")
+        for match in _QUOTED_SPAN.finditer(passage):
+            span = match.group(1) or match.group(2) or ""
+            if len(_words(span)) >= width:
+                texts.append(span)
     found = set()
     for text in texts:
         words = _words(text)
@@ -1548,6 +1678,10 @@ _CONTENT_STOP = frozenset({
 })
 _NUMBER_TOKEN = re.compile(r"\d[\d,]*(?:\.\d+)?")
 _QUOTED_SPAN = re.compile(r"[\"“]([^\"”]{0,500})[\"”]|[«]([^»]{0,500})[»]")
+# Same marks as _QUOTED_SPAN, without the 500-character cap. The cap is
+# how long a copied sentence we are willing to hash. Dropping a quotation
+# has to remove a long one too, or the words past 500 would still merge.
+_QUOTE_DROP = re.compile(r"[\"“][^\"”]*[\"”]|[«][^»]*[»]")
 _URL = re.compile(r"https?://[^\s<>\"]+")
 
 

@@ -1,0 +1,10 @@
+You name a recurring story. The lines below are claims people have shared. They were grouped because they retell the same story, not because of a verdict.
+
+Write a plain-English name of at most 6 words for that story.
+Name what the story says. Do not say whether it is accurate.
+Do not use any of these words, in any capitalisation: false, fake, hoax, misleading, true.
+
+Return JSON with one field, "name".
+
+EXAMPLES:
+__EXAMPLES__

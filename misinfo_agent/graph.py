@@ -282,7 +282,10 @@ def _memory(state: dict) -> dict:
     from misinfo_agent.image_memory import lookup
     from misinfo_agent.memory import get_memory
 
+    import misinfo_agent.config as config
+
     # An empty photo has nothing to embed. The image hash is the lookup.
+    vector = None
     if state.get("checkable") is False:
         hits = []
     else:
@@ -294,14 +297,47 @@ def _memory(state: dict) -> dict:
         # the article plus its near-duplicate copies. The allowed eval passes
         # only the article, so an earlier fact-check of the same rumour can
         # still be retrieved. A normal check leaves the list unset.
-        hits = get_memory().search(
-            claim,
-            date_before=state.get("claim_date") or None,
-            domains=[domain] if domain else None,
-            exclude_ids=list(exclude) if exclude else None,
-        )
+        memory = get_memory()
+        # One embedding. Search and the pattern layer both use it. It is
+        # not returned: the state keeps the small patterns dict, not the
+        # 1024 floats. A test double with no embed keeps the old search
+        # call, so a missing method is not a failed node.
+        if str(claim).strip() and hasattr(memory, "embed"):
+            vector = memory.embed(claim)
+        search_args = {
+            "date_before": state.get("claim_date") or None,
+            "domains": [domain] if domain else None,
+            "exclude_ids": list(exclude) if exclude else None,
+        }
+        if vector is not None:
+            search_args["query"] = vector
+        hits = memory.search(claim, **search_args)
     phash = str(state.get("image_phash") or "").strip()
-    return {"matches": hits, "image_memory_hit": lookup(phash) if phash else None}
+    return {
+        "matches": hits,
+        "image_memory_hit": lookup(phash) if phash else None,
+        "patterns": _patterns(vector) if config.PATTERNS_ENABLED else {},
+    }
+
+
+def _patterns(vector) -> dict:
+    """Family and photo hint for this claim. Empty when nothing clears the bars.
+
+    A missing data/patterns directory makes both lookups return None.
+    The memory hits above are unaffected.
+    """
+    if vector is None:
+        return {}
+    from misinfo_agent.patterns import family_for, photo_hint
+
+    found: dict = {}
+    family = family_for(vector)
+    if family:
+        found["family"] = family
+    photo = photo_hint(vector)
+    if photo:
+        found["photo_hint"] = photo
+    return found
 
 
 def _prior(state: dict) -> dict:
@@ -325,6 +361,13 @@ def _prior(state: dict) -> dict:
     # come from the Vision cache, or the card drops "online since".
     if decision.get("route") == "reuse_prior" and str(state.get("input_type") or "") == "image":
         decision.update(attach_cached_provenance(state))
+    # After the match type exists. Family and the photo hint are copied
+    # into the same dict. Replacing patterns here would otherwise drop
+    # them. The verdict, the gate, confidence, and decide do not read
+    # the warning key this adds.
+    from misinfo_agent.warning_level import attach
+
+    decision["patterns"] = attach(state, decision)
     return decision
 
 

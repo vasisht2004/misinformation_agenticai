@@ -482,6 +482,7 @@ class ClaimMemory:
         domains: list[str] | None = None,
         sites: list[str] | None = None,
         exclude_ids: list[str] | None = None,
+        query: np.ndarray | None = None,
     ) -> list[dict]:
         """Top k hits after fusion and near-duplicate collapse.
 
@@ -503,7 +504,13 @@ class ClaimMemory:
         if n_keep == 0:
             return []
 
-        query = self.embed(claim)
+        # A caller that already embedded the claim (box 5, before the
+        # pattern layer) passes that vector. Embedding twice would make
+        # the family match a different vector from the search.
+        if query is None:
+            query = self.embed(claim)
+        else:
+            query = np.ascontiguousarray(np.asarray(query, dtype=np.float32).reshape(-1))
         dense = self.E @ query
         dense = dense.copy()
         dense[~mask] = -np.inf

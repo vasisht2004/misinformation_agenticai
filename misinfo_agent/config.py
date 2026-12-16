@@ -438,6 +438,14 @@ BLOCK_FACTCHECK_SITES = False
 # False restores the older bar exactly: two groups, at least one tier 1-2.
 TRUE_NEEDS_CORE_MATCH = True
 
+# Off after replay: 50-claim 2-class wrong went from 1 to 3 (Ponting, gold False, and the Adani claim, gold Misleading, became True); f05 and f15 became correct True.
+TRUE_BAR_RELAXED = False
+
+# On. A refuted core stored as wrong_detail is False when the rows
+# contradict the core's own date, number, or named entity. The replay
+# added seven correct False labels and no wrong ones.
+ASSESS_CORE_FACT_FALSE = True
+
 # "strict" is the first matcher: the full name, and the exact action word,
 # on the quote alone. "relaxed" is the default because a news sentence
 # paraphrases ("Mamdani won", "Mamdani's win", "Mamdani defeated") and the
@@ -504,11 +512,18 @@ WEAK_REFUTE_2_CONFIDENCE_CAP = 0.5
 # tier-1 site does not: a ministry page about a different subject is not
 # the body named in the sentence.
 GATE_PRIMARY_SOURCE = True
+# On. Adds NPCI, and lets PIB speak for the Union government, a central ministry, or a central scheme. Replay added correct True labels and no wrong ones.
+G1_TABLE_EXT = True
+G1_EXT_BODY_NAMES = {
+    "npci.org.in": ("National Payments Corporation of India", "NPCI"),
+}
 # G3. Two outlets that repeat one press release are one source. Merging
 # them makes the gate stricter, not looser. A shared run of this many
 # words is a copied sentence; a shorter overlap is just the same topic.
 GATE_SHARED_SOURCE = True
 GATE_SHARED_QUOTE_WORDS = 12
+# Off after replay: four gold-False Andy Byron threads became Misleading, a new exact-label wrong; the published 50-claim thread stayed Unverifiable.
+SHARED_SOURCE_IGNORE_QUOTES = False
 # G4. One number per group, summed. Tier weights are a principle: an
 # office is a full vote, a newsroom is close behind, an encyclopaedia is
 # about a third, and an unknown host is a small fraction. They were not
@@ -772,6 +787,28 @@ TIER3_HOSTS = (
     "amnesty.org",
     "hrw.org",
 )
+# On. The 15 IFCN dataset sites, time.com, and abc.net.au count as tier 2.
+# Replay left the 50-claim and 16-fact scores unchanged and added no wrong gold label.
+TIER_FIXES = True
+TIER_FIX_HOSTS = (
+    "boomlive.in",
+    "thequint.com",
+    "newsmeter.in",
+    "youturn.in",
+    "indiatoday.in",
+    "factcrescendo.com",
+    "newschecker.in",
+    "dfrac.org",
+    "vishvasnews.com",
+    "ptinews.com",
+    "telugupost.com",
+    "digiteye.in",
+    "lighthousejournalism.com",
+    "firstcheck.in",
+    "factly.in",
+    "time.com",
+    "abc.net.au",
+)
 # Hosts that publish anyone. A post there is not a newsroom.
 TIER4_HOSTS = (
     "medium.com",
@@ -961,6 +998,56 @@ PRIORITY_MEDIUM = 0.35
 REACH_LOG_CAP = 20
 REACH_FORWARD_MANY = 4
 REACH_FORWARD_RECEIVED = 1
+# A tight family match is one storyline that has already been fact-checked,
+# so it is evidence the claim is circulating. It counts as 4, the same as
+# WhatsApp's "Forwarded many times", and not as one point per archived
+# article. A family of several hundred checks is still one rumour. Adding
+# the raw size would push log1p past REACH_LOG_CAP and pin reach at 1,
+# which would drown the harm term. The log cap still applies to the sum.
+# A family that failed the tightness cutoff is not on the state, so it
+# adds nothing.
+REACH_FAMILY_HITS = 4
+
+# Box 5 may attach a rumour-family match and an out-of-context photo hint.
+# Off leaves the family and the photo hint empty. The verdict, the gate,
+# the confidence score and decide do not read this flag. Priority does,
+# and only for the reach term.
+PATTERNS_ENABLED = True
+
+# Warning level, written onto patterns["warning"] after box 6. It is a
+# reading of the wording and of past fact-checks. It is not a verdict.
+# The verdict, the gate, the confidence score and decide do not read it.
+# Very similar to a claim fact-checked as false by <site> in <year>
+WARN_EXACT_FALSE = 4
+# Very similar to a claim fact-checked as false by <site> in <year>.
+# 2, not 3: the true Chandrayaan-3 landing (f13) is only similar to a
+# false fact-check and also sits in that rumour family. 3 plus the
+# family was already High. 2 stays Medium on its own, and with the
+# family it stays at 4.
+WARN_SIMILAR_FALSE = 2
+# Part of a rumour storyline fact-checked <size> times since <first_year>
+WARN_FAMILY = 2
+# Same storyline sentence. Added when the story was checked across at
+# least WARN_FAMILY_YEARS distinct years.
+WARN_FAMILY_LONG = 1
+WARN_FAMILY_YEARS = 3
+# Looks like an old photo or video reused
+WARN_PHOTO = 2
+# Uses <sign>, <sign>
+WARN_SIGN = 1
+# Uses <sign>, <sign>. A request for money, data, or a click is heavier
+# than a banner word.
+WARN_SIGN_HEAVY = 2
+# The wording group cannot outscore one similar false fact-check.
+WARN_WORDING_CAP = 3
+WARN_HEAVY_SIGNS = (
+    "Free money or guaranteed returns",
+    "Request for personal data or payment",
+    "Suspicious link or contact",
+)
+# High is 5 and above. Medium is 2, 3 or 4. Low is 0 or 1.
+WARN_LEVEL_HIGH = 5
+WARN_LEVEL_MEDIUM = 2
 
 # Urgency points, capped at 1 inside priority.py. The word cap stops
 # five synonyms of "breaking" from saturating the component on their own.

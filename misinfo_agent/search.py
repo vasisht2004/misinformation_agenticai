@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
@@ -29,6 +30,18 @@ from dotenv import load_dotenv
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 import misinfo_agent.config as config
+
+logger = logging.getLogger(__name__)
+
+# The refute line is the claim plus this suffix. Files saved before the
+# claim's trailing period was stripped still have the period in front of
+# the suffix. The words have to match the plan in investigate.py; this
+# module cannot import that plan without a cycle.
+_REFUTE_SUFFIX = " fake OR false OR hoax OR misleading"
+# A sentence that already ends in one of these does not need a second
+# mark. A comma is not one of them: the period is the only mark the old
+# refute files used.
+_REFUTE_STOP = frozenset(".?!")
 
 # One try plus one retry. A second identical failure is the caller's
 # problem; looping longer would stall box 7 on a query the engine cannot
@@ -891,6 +904,74 @@ def _load_cache_file(path):
         return None
 
 
+def _period_before_refute(text: str) -> str | None:
+    """The refute line as it was saved, with a period before the suffix.
+
+    Today's plan strips the claim's trailing period and then appends
+    "fake OR ...", so the key no longer matches "...days. fake OR ...".
+    Putting the period back is a read of that old file. A claim that
+    already ends in . ? or ! is left alone: another period would be a
+    different sentence.
+    """
+    if not text.endswith(_REFUTE_SUFFIX):
+        return None
+    head = text[: -len(_REFUTE_SUFFIX)]
+    if not head or head[-1] in _REFUTE_STOP:
+        return None
+    return head + "." + _REFUTE_SUFFIX
+
+
+def _topic_only_domains(include) -> list[str] | None:
+    """The topic's own sites, before the national hosts were appended.
+
+    An official search now adds india.gov.in and the other national
+    hosts, which changes the cache key. The saved file used only the
+    topic's tuple. A national host that the topic already listed stays
+    (Crime keeps mha.gov.in). The list is sorted by the same helper
+    that builds every key, so the order matches the file on disk.
+    None when this include list is not one topic plus those hosts.
+    """
+    current = _domain_list(include)
+    if not current:
+        return None
+    for hosts in config.OFFICIAL_DOMAINS.values():
+        own = _domain_list(hosts)
+        full = _domain_list([*hosts, *config.NATIONAL_OFFICIAL_DOMAINS])
+        # Same full list means this is that topic. If the topic already
+        # contained every national host, the old key and the new key
+        # are the same file and there is nothing extra to try.
+        if full == current and own != current:
+            return own
+    return None
+
+
+def _query_variants(original: str, cleaned: str) -> list[str]:
+    """Today's lowercased key, then the older spellings of the same words.
+
+    The lowercased form is the key a new search writes. The rest are
+    the capital and the final period the reader already tries. Order
+    matters: the file written for today's spelling wins.
+    """
+    variants = [cleaned.lower()]
+    for legacy in _legacy_query_strings(original, cleaned):
+        if legacy not in variants:
+            variants.append(legacy)
+    return variants
+
+
+def _load_first(queries, max_results, include, exclude, search_depth, end_date):
+    """The first of these keys that is a real cache file. Does not write."""
+    for text in queries:
+        if not text:
+            continue
+        found = _load_cache_file(
+            _cache_path(text, max_results, include, exclude, search_depth, end_date)
+        )
+        if found is not None:
+            return found
+    return None
+
+
 def _read_cache(query, max_results, include, exclude, search_depth, end_date=None):
     cleaned = normalise_query_text(query)
     if not cleaned:
@@ -908,6 +989,27 @@ def _read_cache(query, max_results, include, exclude, search_depth, end_date=Non
             _cache_path(legacy, max_results, include, exclude, search_depth, end_date)
         )
         if found is not None:
+            return found
+    # Older refute and official files. Still read-only: a hit returns
+    # from here, and search() only writes when the lookup missed.
+    inserted = _period_before_refute(cleaned)
+    if inserted:
+        inserted_clean = normalise_query_text(inserted)
+        found = _load_first(
+            _query_variants(inserted, inserted_clean),
+            max_results, include, exclude, search_depth, end_date,
+        )
+        if found is not None:
+            logger.debug("search cache fallback refute-period")
+            return found
+    own = _topic_only_domains(include)
+    if own is not None:
+        found = _load_first(
+            _query_variants(query, cleaned),
+            max_results, own, exclude, search_depth, end_date,
+        )
+        if found is not None:
+            logger.debug("search cache fallback official-sites")
             return found
     return None
 

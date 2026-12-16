@@ -84,3 +84,5 @@ Approve keeps the verdict and sets `review_status` to approved. The row leaves t
 ## What a card always has
 
 Verdict, confidence, explanation, citations or the reason there are none, `search_status`, and the live and cached search counts. An image card also has provenance and, when a full match has a trusted date, the "online since" line. `model_lean` is labelled as a guess and is not the verdict. When the gate is `error` (a stance or model step failed), the explanation and the correction say "Checking failed partway through — please run this check again." They do not say that no source addressed the claim.
+
+On a False, Misleading, or Unverifiable card, a pill directly under the verdict says Warning level: High, Medium, or Low, with up to three reasons and an expander, "See the warning signs", for the highlighted words, the storyline, two past fact-checks, and the photo tip. The footer says this is not the verdict. A True or Other card hides that block and the warning-sign chips. The review queue's case selector puts the level in each row label. The same block is in the History card and the downloadable report.

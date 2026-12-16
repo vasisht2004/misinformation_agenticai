@@ -1,0 +1,54 @@
+{
+  "claim": "International passengers have started refusing to sit in aircraft flown by Indian pilots after the June 12 crash.",
+  "verdict": "Unverifiable",
+  "confidence": 0.937,
+  "priority": "Low",
+  "route": "investigate",
+  "decision": "store",
+  "gate": "insufficient",
+  "red_flags": [
+    "Fear or outrage",
+    "Unverifiable source"
+  ],
+  "explanation": "Recorded from the cache-only pattern check. The verdict was already decided before this section was written.",
+  "evidence": [],
+  "suspicious": {
+    "warning_signs": [
+      {
+        "label": "Fear or outrage",
+        "text": ""
+      },
+      {
+        "label": "Unverifiable source",
+        "text": ""
+      }
+    ],
+    "family": {
+      "family_id": 282,
+      "name": "clogged chicago cabin dirty toilets haj",
+      "size": 16,
+      "first_year": 2019,
+      "n_distinct_years": 5,
+      "manipulation_type": "Out of context",
+      "share": 0.9375,
+      "cosine": 0.682795755579469,
+      "examples": [
+        {
+          "site": "PTI",
+          "date": "2025-03-11",
+          "url": "https://www.ptinews.com/fact-detail/Video-of-passengers-arguing-with-airline-staff-falsely-linked-to-Air-India’s-March-5-lavatory-failure-incident/2365748",
+          "true_version": "The video is from January 6, 2025, showing passengers of an Air India flight from London reacting to a flight cancellation."
+        },
+        {
+          "site": "WebQoof",
+          "date": "2020-05-10",
+          "url": "https://www.thequint.com/news/webqoof/pakistan-video-passed-off-as-air-india-flight-flouted-social-distancing-norms-fact-check",
+          "true_version": "The video shows a Pakistan International Airlines (PIA) flight to Toronto, not an Air India flight."
+        }
+      ]
+    },
+    "photo_tip": "",
+    "footer": "These are warning signs from past fact-checks, not the verdict."
+  },
+  "search_status": "ran"
+}

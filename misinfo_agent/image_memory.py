@@ -123,6 +123,13 @@ def remember(state: dict) -> None:
     verdict = state.get("verdict")
     if not phash or not isinstance(verdict, str) or verdict not in _STORED:
         return
+    # An assess API error is Unverifiable on the card. It is not a
+    # decision about the photograph, so the next copy is checked again.
+    from misinfo_agent.assess import ASSESS_API_FAILURE
+
+    reasons = state.get("gate_reasons") or []
+    if any(str(item) == ASSESS_API_FAILURE for item in reasons):
+        return
     first = state.get("image_provenance") if isinstance(state.get("image_provenance"), dict) else {}
     seen = first.get("first_seen") if isinstance(first, dict) else None
     if not isinstance(seen, dict):

@@ -89,5 +89,39 @@
     "llm_calls": 3,
     "searches": 4,
     "latency_s": 36.0
+  },
+  "warning": {
+    "level": "Medium",
+    "points": 4,
+    "reasons": [
+      "Very similar to a claim fact-checked as false by Alt News in 2016",
+      "Part of a rumour storyline fact-checked 8 times since 2016"
+    ]
+  },
+  "suspicious": {
+    "warning_signs": [{"label": "breaking", "text": "BREAKING"}],
+    "family": {
+      "name": "Currency withdrawal rumour",
+      "name_source": "gemini",
+      "size": 8,
+      "first_year": 2016,
+      "n_distinct_years": 4,
+      "manipulation_type": "False",
+      "share": 0.5,
+      "examples": [
+        {
+          "site": "Alt News",
+          "date": "2016-11-15",
+          "url": "https://www.altnews.in/example-rbi-500-notes-invalid"
+        },
+        {
+          "site": "BOOM",
+          "date": "2016-11-16",
+          "url": "https://www.boomlive.in/example-rbi-500-notes"
+        }
+      ]
+    },
+    "photo_tip": "",
+    "footer": "Based on how this message is built and past fact-checks. This is not the verdict."
   }
 }
