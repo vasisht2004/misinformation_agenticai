@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import logging
 import os
+import time
 import socket
 import sqlite3
 import sys
@@ -39,7 +40,7 @@ import streamlit as st
 import misinfo_agent.config as config
 from app import components, theme
 from app.examples import LINK, PHOTO, TEXT, photo_path
-from app.pipeline_stream import stream_pipeline
+from app.pipeline_stream import display_hold, stream_pipeline
 from misinfo_agent.fetch import FetchError
 from misinfo_agent.llm import LLMError, LLMQuotaError
 from misinfo_agent.search import MONTHLY_COUNT_PATH, SearchError, SearchQuotaError
@@ -542,11 +543,25 @@ def _run_check(job: dict):
         load_checker()
     outcome: dict = {}
     ran: list = []
+    # Cache-only checks finish before a person can see a stage. The hold
+    # is between paints only. It does not change what the pipeline returns.
+    cache_only = bool(job.get("cache_only", True))
+    reveal = 0
+    shown_at = time.perf_counter()
     placeholder = st.empty()
-    placeholder.markdown(
-        components.stepper_html([], {}, settled=False),
-        unsafe_allow_html=True,
-    )
+
+    def _paint(limit: int) -> None:
+        placeholder.markdown(
+            components.stepper_html(
+                ran,
+                outcome.get("state") or {},
+                reveal=limit,
+                settled=False,
+            ),
+            unsafe_allow_html=True,
+        )
+
+    _paint(reveal)
     # Removed even when the stream raises. The checkpointer must not
     # keep the pixels, and a failed run must not leave the file behind.
     image_path = None
@@ -565,10 +580,21 @@ def _run_check(job: dict):
             outcome=outcome,
         ):
             ran.append((name, elapsed))
-            placeholder.markdown(
-                components.stepper_html(ran, outcome.get("state") or {}, settled=False),
-                unsafe_allow_html=True,
-            )
+            target = components.flow_target(ran, outcome.get("state") or {})
+            while reveal < target:
+                shown_at = display_hold(cache_only, shown_at)
+                reveal += 1
+                _paint(reveal)
+                shown_at = time.perf_counter()
+            _paint(reveal)
+        target = components.flow_target(ran, outcome.get("state") or {})
+        while reveal < target:
+            shown_at = display_hold(cache_only, shown_at)
+            reveal += 1
+            _paint(reveal)
+            shown_at = time.perf_counter()
+        if cache_only:
+            display_hold(True, shown_at)
         if outcome.get("status") not in {"done", "interrupt"}:
             raise RuntimeError("the checker returned an unexpected result")
         st.session_state.check_view = {
@@ -663,7 +689,12 @@ def _evidence_title(rows: list) -> str:
     return f"Evidence · {passages} {passage_word}, {group_count} {group_word}"
 
 
-def _render_card(model: dict, *, highlight: str = "") -> None:
+def _render_card(model: dict, *, highlight: str = "", ran=None, flow_state=None) -> None:
+    if ran:
+        st.markdown(
+            components.stepper_html(ran, flow_state or {}, settled=True, strip=True),
+            unsafe_allow_html=True,
+        )
     ids = [row.get("id") for row in model.get("evidence") or [] if isinstance(row, dict) and row.get("id")]
     # C1 is the reused fact-check. A similar or none hit is not that chip.
     if str(model.get("match_type") or "").lower() == "exact":
@@ -674,11 +705,6 @@ def _render_card(model: dict, *, highlight: str = "") -> None:
         st.markdown(banner, unsafe_allow_html=True)
     with st.container(border=True):
         st.markdown(components.verdict_html(model), unsafe_allow_html=True)
-        # Flag chips sit on the verdict card. The heading would be a
-        # second title under the claim, so the page asks for the chips only.
-        signs = components.warning_signs_html(model, heading=False)
-        if signs:
-            st.markdown(signs, unsafe_allow_html=True)
     image_block = components.image_check_html(model)
     if image_block:
         st.markdown(image_block, unsafe_allow_html=True)
@@ -891,17 +917,7 @@ def _page_check(fixture: str) -> None:
         )
         mode = _LABEL_MODE.get(shown, "Text")
         uploaded = None
-        if mode == "Text":
-            st.text_area(
-                "Message",
-                key="claim_text",
-                height=140,
-                placeholder="Paste a claim or a WhatsApp forward",
-                label_visibility="collapsed",
-            )
-        elif mode == "Link":
-            st.text_input("Link", key="link_url", placeholder="https://", label_visibility="collapsed")
-        else:
+        if mode == "Image":
             st.markdown(components.image_prompt_html(), unsafe_allow_html=True)
             preview = st.session_state.get("example_image")
             if preview:
@@ -918,15 +934,20 @@ def _page_check(fixture: str) -> None:
             )
             if uploaded is not None and not preview:
                 st.image(uploaded.getvalue(), width=420)
-            st.text_input("Caption (optional)", key="caption_text", placeholder="Add a caption if the image needs one")
-        examples, action = st.columns([5, 1], vertical_alignment="center")
-        with examples:
-            rows = PHOTO if mode == "Image" else LINK if mode == "Link" else TEXT
-            with st.container(horizontal=True, gap="small"):
-                for index, example in enumerate(rows):
-                    if st.button(example["title"], key=f"example_{mode}_{index}"):
-                        _queue_example(mode, example)
-                        st.rerun()
+        field, action = st.columns([5, 1], vertical_alignment="bottom")
+        with field:
+            if mode == "Text":
+                st.text_area(
+                    "Message",
+                    key="claim_text",
+                    height=68,
+                    placeholder="Paste a claim or a WhatsApp forward",
+                    label_visibility="collapsed",
+                )
+            elif mode == "Link":
+                st.text_input("Link", key="link_url", placeholder="https://", label_visibility="collapsed")
+            else:
+                st.text_input("Caption (optional)", key="caption_text", placeholder="Add a caption if the image needs one")
         with action:
             if st.button("Check claim", type="primary", key="check_this"):
                 if fixture:
@@ -935,6 +956,12 @@ def _page_check(fixture: str) -> None:
                     )
                 else:
                     _submit_check(mode, uploaded)
+        rows = PHOTO if mode == "Image" else LINK if mode == "Link" else TEXT
+        with st.container(horizontal=True, gap="small", key="examples"):
+            for index, example in enumerate(rows):
+                if st.button(example["title"], key=f"example_{mode}_{index}"):
+                    _queue_example(mode, example)
+                    st.rerun()
         if st.session_state.get("form_error"):
             st.caption(st.session_state.form_error)
     _show_error("check")
@@ -954,7 +981,7 @@ def _page_check(fixture: str) -> None:
         model = _interrupt_model(saved)
     else:
         model = components.view_model(saved.get("state") or {}, saved.get("result") or {})
-    _render_card(model)
+    _render_card(model, ran=saved.get("ran"), flow_state=saved.get("state") or {})
     _check_close()
 
 
@@ -1064,6 +1091,29 @@ def _evidence_count(row: dict) -> int | None:
     return None
 
 
+def _age_label(created_at) -> str:
+    """A short age for the queue card. The stored timestamp is not rewritten."""
+    from datetime import datetime, timezone
+
+    text = str(created_at or "").strip()
+    if not text:
+        return ""
+    try:
+        then = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return text[:16].replace("T", " ")
+    if then.tzinfo is None:
+        then = then.replace(tzinfo=timezone.utc)
+    seconds = (datetime.now(timezone.utc) - then).total_seconds()
+    if seconds < 0:
+        seconds = 0
+    if seconds < 3600:
+        return f"{max(1, int(seconds // 60))}m"
+    if seconds < 86400:
+        return f"{int(seconds // 3600)}h"
+    return f"{int(seconds // 86400)}d"
+
+
 def _page_review() -> None:
     from app.review_desk import case_workspace
     st.markdown("<p class='card-title'>Review desk</p>", unsafe_allow_html=True)
@@ -1091,18 +1141,36 @@ def _page_review() -> None:
     if not rows:
         st.info("All caught up. No cases are waiting for review.")
         return
-    by_id = {str(row["thread_id"]): row for row in rows}
-    levels = _queue_levels(rows)
-    thread_id = st.selectbox(
-        "Choose a case",
-        list(by_id),
-        format_func=lambda ident: components.queue_case_label(by_id[ident], levels.get(ident, "")),
-    )
+    by_id = {str(row["thread_id"]): row for row in rows if row.get("thread_id")}
+    order = list(by_id)
+    picked = st.session_state.get("review_pick")
+    if picked not in by_id:
+        picked = order[0]
+    queue, case = st.columns([1, 1.7], gap="medium")
+    with queue:
+        st.markdown("<p class='fl-tile-k'>Queue</p>", unsafe_allow_html=True)
+        with st.container(key="review_queue"):
+            for ident in order:
+                row = by_id[ident]
+                st.markdown(
+                    components.queue_card_html(row, age=_age_label(row.get("created_at"))),
+                    unsafe_allow_html=True,
+                )
+                if st.button(
+                    "Open",
+                    key=f"open_{ident}",
+                    type="primary" if ident == picked else "secondary",
+                    width="stretch",
+                ):
+                    st.session_state.review_pick = ident
+                    st.rerun()
+    thread_id = picked
     card = _get_card(thread_id)
-    if not card or not card.get("review_revision"):
-        st.error("This case could not be loaded safely. Reload before reviewing.")
-        return
-    case_workspace(card, thread_id, reviewer_id=actor, submit=_start_job)
+    with case:
+        if not card or not card.get("review_revision"):
+            st.error("This case could not be loaded safely. Reload before reviewing.")
+            return
+        case_workspace(card, thread_id, reviewer_id=actor, submit=_start_job)
 
 
 def _history_rows() -> list[dict]:
@@ -1450,15 +1518,16 @@ def _chrome(fixture: str) -> None:
     pending = 0 if fixture else _pending_count()
     current = _page()
     with st.container(key="app_header"):
-        brand, nav = st.columns([1.5, 1], vertical_alignment="center", gap="small")
+        brand, nav = st.columns([1.15, 1.45], vertical_alignment="center", gap="small")
         with brand:
             st.markdown(_brand_html(), unsafe_allow_html=True)
         with nav:
-            columns = st.columns(len(_NAV), gap="small")
-            for column, (page, label, key) in zip(columns, _NAV):
-                shown = components.review_nav_label(pending) if page == "review" else label
-                kind = "primary" if page == current else "secondary"
-                with column:
+            # One wrapping row. Equal columns squeezed the review badge
+            # onto the next tab. Each button is only as wide as its label.
+            with st.container(horizontal=True, gap="small", key="nav_row"):
+                for page, label, key in _NAV:
+                    shown = components.review_nav_label(pending) if page == "review" else label
+                    kind = "primary" if page == current else "secondary"
                     if st.button(shown, key=key, type=kind, width="content"):
                         st.query_params["page"] = page
                         st.rerun()

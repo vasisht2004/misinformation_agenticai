@@ -664,12 +664,13 @@ def _raise_if_capped(purpose: str, count: int, claim_n: int) -> None:
 
 
 def cache_only_enabled() -> bool:
-    """True when SEARCH_CACHE_ONLY says a miss must not call Tavily.
+    """True when SEARCH_CACHE_ONLY says a miss must not call out.
 
     The eval sets this so a re-run can replay cached searches. A miss is
     an empty result, not a billed call. The same flag tells fetch.py not
-    to open an article URL: a page that is not already in the page cache
-    is skipped.
+    to open an article URL, and tells the model and Vision gateways not
+    to open a socket: a page, a prompt, or a picture that is not already
+    cached is logged and skipped.
     """
     raw = os.environ.get("SEARCH_CACHE_ONLY", "")
     return raw.strip().lower() in {"1", "true", "yes", "on"}

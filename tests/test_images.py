@@ -1330,6 +1330,24 @@ def test_cache_only_does_not_call_vision(tmp_path):
     assert calls_this_month() == 0
 
 
+def test_search_cache_only_skips_a_vision_miss(tmp_path, monkeypatch, caplog):
+    """SEARCH_CACHE_ONLY skips Vision even when the caller did not ask.
+
+    The photo check calls detect() without the reuse flag. A miss must
+    still log the cache filename and must not post the picture.
+    """
+    import logging
+
+    jpeg = _jpeg(tmp_path)
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    with caplog.at_level(logging.INFO, logger="misinfo_agent.vision"):
+        missed = detect(str(jpeg))
+    assert missed["vision_status"] == "cache_only_miss"
+    assert missed["pages"] == []
+    assert calls_this_month() == 0
+    assert any("vision cache miss, skipped" in record.message for record in caplog.records)
+
+
 def test_partial_from_2019_never_refutes_and_two_full_matches_do(tmp_path, monkeypatch):
     # This is the v0 contract: a lookalike does not vote. v1 and v2 are
     # covered by their own tests, so a later default does not rewrite this one.

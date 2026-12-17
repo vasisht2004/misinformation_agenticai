@@ -121,7 +121,8 @@ def test_fixtures_cover_the_named_cards():
                 replay=True,
             )
             assert "replay" in html
-            assert "past fact-check reused — no search needed" in html
+            assert "Not needed" in html
+            assert "Search sources" in html
             continue
         model = view_model(payload)
         html = card_html(model)
@@ -365,10 +366,16 @@ def test_caveat_sits_under_the_verdict_in_amber():
 
 
 def test_fast_step_is_a_dash_and_search_chip_warns():
-    fast = stepper_html([("priority", 0.02), ("decide", 0.2)], {}, settled=True)
+    # The live row no longer prints a clock. A sub-0.05s step is still a
+    # dash if a caller asks for the clock, and never the string 0.0s.
+    from app.components import _clock
+
+    assert _clock(0.02) == "—"
+    assert "0.0s" not in _clock(0.02)
+    assert _clock(0.2) == "0.2s"
+    fast = stepper_html([("priority", 0.02), ("decide", 0.2)], {"verdict": "False"}, settled=True)
     assert "0.0s" not in fast
-    assert "—" in fast
-    assert "0.2s" in fast
+    assert "Verdict" in fast
     warn = quota_html(1, 10, 900, 1000)
     assert "is-warn" in warn
     assert "new claims can&#x27;t search; cached claims still work" in warn
@@ -701,7 +708,7 @@ def test_explanation_chips_are_same_page_anchors():
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
     assert review_nav_label(0) == "Review desk"
-    assert review_nav_label(3) == "Review desk :red-badge[3]"
+    assert review_nav_label(3) == "Review desk :primary-badge[3]"
     assert review_nav_label("nope") == "Review desk"
 
 
@@ -779,7 +786,7 @@ if "kept" not in st.session_state:
         assert not at.exception
         assert at.button(key="nav_history").proto.type == "primary"
         assert at.button(key="nav_check").proto.type == "secondary"
-        assert at.button(key="nav_review").label == "Review desk :red-badge[3]"
+        assert at.button(key="nav_review").label == "Review desk :primary-badge[3]"
         at.button(key="nav_check").click().run(timeout=30)
         assert at.query_params["page"] == "check"
         assert at.session_state["kept"] == "card"

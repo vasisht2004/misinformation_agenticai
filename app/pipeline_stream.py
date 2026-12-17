@@ -244,6 +244,28 @@ def _interrupt_types() -> tuple[type[BaseException], ...]:
     return (GraphBubbleUp,)
 
 
+# How long a stage stays on screen in cache-only mode. A cached check
+# finishes in a blink, and the row would never be readable. This wait
+# is only between paints. It is not a node, and a live search is not
+# held: that run is already slower than the hold.
+STAGE_HOLD_S = 0.4
+
+
+def display_hold(cache_only: bool, shown_at: float) -> float:
+    """Keep the stage that is already painted up for at least STAGE_HOLD_S.
+
+    cache_only is the demo switch. A live run returns at once. The
+    clock is the time that stage was painted, and the return is the
+    time the next paint should count from.
+    """
+    if not cache_only:
+        return time.perf_counter()
+    remaining = STAGE_HOLD_S - (time.perf_counter() - shown_at)
+    if remaining > 0:
+        time.sleep(remaining)
+    return time.perf_counter()
+
+
 def _finish(graph, cfg, outcome: dict) -> None:
     """Read the checkpoint the stream just wrote. Same end state invoke would return."""
     try:

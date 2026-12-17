@@ -19,6 +19,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import logging
 import os
 import threading
 from datetime import datetime, timezone
@@ -30,6 +31,7 @@ import misinfo_agent.config as config
 
 _LOCK = threading.Lock()
 _FAKE = None
+_log = logging.getLogger(__name__)
 
 # Sibling of the response cache, not inside it. Wiping cached detections
 # must not reset the month. data/ is gitignored.
@@ -93,7 +95,11 @@ def detect(image_path: str, *, cache_only: bool = False) -> dict:
         # Already paid for. Reading it must not move the monthly counter.
         cached["vision_status"] = "cached"
         return cached
+    # The reuse path passes cache_only. A fake still has to win over the
+    # process-wide switch, or an offline test that planted a detection
+    # would be told the cache missed.
     if cache_only:
+        _log.info("vision cache miss, skipped %s", _cache_name(digest))
         return _empty("cache_only_miss")
     if _FAKE is not None:
         parsed = _from_any(_FAKE(data))
@@ -101,6 +107,11 @@ def detect(image_path: str, *, cache_only: bool = False) -> dict:
             return _empty("error")
         parsed["vision_status"] = "ran"
         return parsed
+    # SEARCH_CACHE_ONLY is the same switch a page fetch already obeys.
+    # A normal photo check skips a miss instead of posting the picture.
+    if _search_cache_only():
+        _log.info("vision cache miss, skipped %s", _cache_name(digest))
+        return _empty("cache_only_miss")
     key = _key()
     if not key:
         return _empty("no_key")
@@ -149,6 +160,17 @@ def request_body(image: bytes) -> dict:
             }
         ]
     }
+
+
+def _cache_name(digest: str) -> str:
+    return f"{digest}.r{int(config.VISION_MAX_RESULTS)}.json"
+
+
+def _search_cache_only() -> bool:
+    """SEARCH_CACHE_ONLY. search does not import this module."""
+    from misinfo_agent.search import cache_only_enabled
+
+    return cache_only_enabled()
 
 
 def _empty(status: str) -> dict:

@@ -13,7 +13,9 @@ streamlit run app/streamlit_app.py
 
 The header is one white bar. On the left are the IIMB and CSITM logos and the title "Agentic AI System for Misinformation Detection". On the right are Check, History, Review desk, and How it works.
 
-The check page ends with a collapsed Settings expander. Cache only is on: a search that is not already cached does not call Tavily, and an article page is read only from `data/cache/pages/`. A page that is not cached is skipped and logged. Turning cache only off allows a live search and a live page fetch. Record submissions stays off unless that switch is on.
+The check page ends with a collapsed Settings expander. Cache only is on: a search that is not already cached does not call Tavily, and an article page is read only from `data/cache/pages/`. A page that is not cached is skipped and logged. A Gemini or Vision lookup that is not already cached is skipped and logged the same way. Turning cache only off allows a live search and a live page fetch. Record submissions stays off unless that switch is on.
+
+After any change to a prompt, a gate setting, or the model, run every demo example once live so the search, page, Gemini, and Vision caches are filled again. Then run the same examples cache-only with the network blocked. A missing assess answer withholds the verdict as Unverifiable ("Assessment answer not cached, verdict withheld") instead of publishing False, Misleading, or True.
 
 Tesseract has to be installed. Without it, a screenshot has no OCR text.
 

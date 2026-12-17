@@ -119,7 +119,7 @@ PHOTO = (
         "title": "Cyclone Ditwah bridge",
         "input": "Image shows a bridge submerged by Cyclone Ditwah in Sri Lanka.",
         "image": "ditwah_bridge.jpg",
-        "expected": "False",
+        "expected": "Misleading",
     },
     {
         "title": "Crocodile in Patna",
@@ -128,7 +128,7 @@ PHOTO = (
             "during the recent heavy rains."
         ),
         "image": "patna_crocodile.jpg",
-        "expected": "False",
+        "expected": "Misleading",
     },
 )
 
