@@ -18,7 +18,7 @@ if str(ROOT) not in sys.path:
 os.environ.pop("LABEL_CACHE_DIR", None)
 
 import misinfo_agent.config as config  # noqa: E402
-from app.streamlit_app import _TEXT_EXAMPLES  # noqa: E402
+from app.examples import TEXT as _TEXT_EXAMPLES  # noqa: E402
 from misinfo_agent.graph import build_graph, run_pipeline  # noqa: E402
 from misinfo_agent.llm import LLMQuotaError, calls_today, get_usage, reset_usage  # noqa: E402
 from misinfo_agent.search import SearchQuotaError, get_search_usage, reset_search_usage  # noqa: E402
@@ -133,14 +133,14 @@ def main() -> int:
     wanted = {item.strip() for item in sys.argv[1:] if item.strip()}
     examples = [
         example for example in _TEXT_EXAMPLES
-        if not wanted or example["label"] in wanted
+        if not wanted or example["title"] in wanted
     ]
     if wanted and not examples:
         print("no example matched: " + ", ".join(sorted(wanted)), flush=True)
         return 2
     for example in examples:
-        label = example["label"]
-        text = example["text"]
+        label = example["title"]
+        text = example["input"]
         stop = _budget(spent)
         if stop:
             print(stop, flush=True)

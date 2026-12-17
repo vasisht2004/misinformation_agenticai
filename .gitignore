@@ -4,6 +4,7 @@ data/
 __pycache__/
 *.pyc
 .DS_Store
+artifacts/
 *.log
 
 # OIDC credentials for the authenticated review desk.

@@ -11,6 +11,13 @@ When the search already returned the page text, that text is used and the
 URL is not opened. A failed fetch does not drop the hit. The snippet is
 what we still have, and fetched=False tells the passage step it is a
 snippet, not an article.
+
+Cache-only mode is the exception. SEARCH_CACHE_ONLY means this process
+must not open an article URL. The page cache is the only body it may
+read. A miss is logged and skipped: no download, no date read, and the
+search snippet is not used in its place. A live run still writes the
+page it fetched, under data/cache/pages/, so the next cache-only run
+can read it.
 """
 
 from __future__ import annotations
@@ -31,7 +38,7 @@ from urllib.parse import urljoin, urlsplit
 from pydantic import BaseModel, Field
 
 import misinfo_agent.config as config
-from misinfo_agent.search import Hit, registrable_domain, site_host
+from misinfo_agent.search import Hit, cache_only_enabled, registrable_domain, site_host
 
 _log = logging.getLogger(__name__)
 # URLs opened over HTTP in this process, not served from the page cache
@@ -183,6 +190,10 @@ def fetch_pages(hits: list[Hit]) -> list[Page]:
         if mode == "circulation":
             pages[index] = _circulation(hit)
         elif mode == "snippet":
+            # Past the fetch cap. The snippet is already in the search
+            # result, so this hit is not an article download on a live
+            # run or a cache-only one. Reading a longer cached article
+            # here would be a different page from the one that was scored.
             pages[index] = _snippet(hit, "snippet", None)
         else:
             to_fetch.append(index)
@@ -205,6 +216,12 @@ def fetch_page(hit: Hit) -> Page:
     cached = _read_cache(hit.url)
     if cached is not None:
         return _from_cache(hit, cached)
+    # A demo is offline. The search snippet and Tavily's raw text are not
+    # the page cache, and opening the URL would be a live fetch. Skip the
+    # hit so a missing file cannot become a passage or a socket.
+    if cache_only_enabled():
+        _log.info("page cache miss, skipped fetch %s", hit.url)
+        return _not_cached(hit)
     # The first slice, before split(). A multi-megabyte body is the whole
     # site, and splitting it is the slow part. Twenty thousand characters
     # is the head of the article; the word cap below trims it further.
@@ -290,6 +307,17 @@ def date_missing(urls: list[str], *, deadline: float) -> dict[str, tuple[str, st
             found[url] = (path_date, "url")
             continue
         pending.append(url)
+    # The date read is still an HTTP GET of the article. Cache-only keeps
+    # the path date and any date an earlier live run already stored. A
+    # miss stays undated: opening the URL would be a page fetch.
+    if pending and cache_only_enabled():
+        for url in pending:
+            saved = _read_saved_date(url)
+            if saved:
+                found[url] = saved
+                continue
+            _log.info("cache-only skipped date fetch %s", url)
+        return found
     if not pending or time.monotonic() >= deadline:
         return found
     remaining = deadline - time.monotonic()
@@ -314,6 +342,10 @@ def date_missing(urls: list[str], *, deadline: float) -> dict[str, tuple[str, st
                 dated = _trusted_date(_htmldate(html)) if html else None
                 if dated:
                     found[url] = (dated, "htmldate")
+                    # The assess prompt includes this date. Without the
+                    # file, the next cache-only run builds a different
+                    # prompt and cannot reuse the answer.
+                    _write_saved_date(url, dated, "htmldate")
         except FuturesTimeout:
             # The claim budget ran out. Dates already found stay.
             pass
@@ -514,6 +546,25 @@ def _circulation(hit: Hit) -> Page:
         date_source=source,
         fetched=False,
         fetch_status="circulation",
+        body_from="none",
+        query_kinds=list(hit.query_kinds),
+    )
+
+
+def _not_cached(hit: Hit) -> Page:
+    """A cache-only miss. Empty on purpose, so the snippet is not quoted.
+
+    fetched stays false and the text stays empty. The passage step drops
+    a page with no words, which is the skip: the URL was not stored, so
+    this run has nothing to cite from it.
+    """
+    return Page(
+        url=hit.url,
+        title=hit.title,
+        text="",
+        fetched=False,
+        fetch_status="failed",
+        failure_reason="not cached",
         body_from="none",
         query_kinds=list(hit.query_kinds),
     )
@@ -784,6 +835,10 @@ def _refuse_unless_public(url: str, lookup_timeout: float | None = None) -> None
         raise FetchError("blocked-IP")
     port = parts.port or (443 if parts.scheme == "https" else 80)
     addresses = _addresses(host, port, timeout=lookup_timeout)
+    # No address is not a private range. The name still cannot be opened:
+    # connecting without a lookup would let a later resolver pick an
+    # address this check never saw. The label stays blocked-IP so a
+    # missing name and a private address take the same closed path.
     if not addresses:
         raise FetchError("blocked-IP")
     for ip in addresses:
@@ -830,16 +885,17 @@ def _is_public(ip: str) -> bool:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    # is_private covers 10/8 and the other RFC1918 ranges. is_link_local
-    # covers 169.254.0.0/16, including the cloud metadata address.
-    # is_reserved covers ranges that are not routable on the public internet.
+    # Only these five. A public address, including a CDN in front of a
+    # .gov.in site, is allowed. is_private is RFC1918 (10/8, 172.16/12,
+    # 192.168/16) plus shared space. is_link_local is 169.254/16,
+    # including the cloud metadata address. is_reserved is the ranges
+    # IANA has not given out for ordinary traffic.
     return not (
         addr.is_private
         or addr.is_loopback
         or addr.is_link_local
-        or addr.is_reserved
         or addr.is_multicast
-        or addr.is_unspecified
+        or addr.is_reserved
     )
 
 
@@ -998,6 +1054,45 @@ def publication_date_in_text(text: str) -> str | None:
         if found:
             return found
     return None
+
+
+def _saved_date_path(url: str):
+    """A publication date learned from the article head, not from the path.
+
+    The page cache stores the body. This file stores only the day, so a
+    cache-only rerun can date the same passage without opening the URL.
+    """
+    from misinfo_agent.investigate import canonical_url
+
+    key = canonical_url(url) or url
+    digest = hashlib.sha256(("date|" + key).encode("utf-8")).hexdigest()
+    return config.DATA_DIR / "cache" / "dates" / f"{digest}.json"
+
+
+def _read_saved_date(url: str) -> tuple[str, str] | None:
+    path = _saved_date_path(url)
+    if not path.is_file():
+        return None
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    published = _trusted_date(payload.get("published_date") if isinstance(payload, dict) else None)
+    source = str(payload.get("date_source") or "") if isinstance(payload, dict) else ""
+    if not published or not source:
+        return None
+    return published, source
+
+
+def _write_saved_date(url: str, published: str, source: str) -> None:
+    if not published or not source:
+        return
+    path = _saved_date_path(url)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    body = json.dumps({"published_date": published, "date_source": source}, ensure_ascii=False)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(body, encoding="utf-8")
+    temporary.replace(path)
 
 
 def remember_publication(url: str, published: str, source: str) -> None:

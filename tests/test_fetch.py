@@ -2,6 +2,8 @@
 
 import socket
 
+import pytest
+
 import misinfo_agent.config as config
 import misinfo_agent.fetch as fetch
 from misinfo_agent.fetch import fetch_page
@@ -63,6 +65,42 @@ def test_ssrf_blocks_private_addresses_and_other_schemes(monkeypatch):
         assert page.failure_reason == "blocked-IP"
         assert page.text == "tavily snippet about the claim"
     assert calls == []
+
+
+def test_public_gov_in_host_passes_and_local_ranges_stay_refused(monkeypatch):
+    """A public address is fetched. Loopback, private, link-local and localhost are not."""
+    calls = []
+
+    def http(url):
+        calls.append(url)
+        return _Response(200, {"Content-Type": "text/html; charset=utf-8"}, _HTML.encode())
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        # The test names the host. A public .gov.in name gets a public
+        # address; localhost gets the loopback it really has.
+        if host == "localhost":
+            ip = "127.0.0.1"
+        elif host == "www.example.gov.in":
+            ip = "104.18.9.132"
+        else:
+            raise AssertionError(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 80))]
+
+    monkeypatch.setattr(fetch.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(fetch, "_http_get", http)
+    final, _body, _ctype = fetch._download("https://www.example.gov.in/Chandrayaan3.html")
+    assert calls == ["https://www.example.gov.in/Chandrayaan3.html"]
+    assert final == "https://www.example.gov.in/Chandrayaan3.html"
+    for url in (
+        "http://127.0.0.1/secret",
+        "http://10.0.0.5/secret",
+        "http://169.254.169.254/latest/meta-data",
+        "http://localhost/secret",
+    ):
+        with pytest.raises(fetch.FetchError) as caught:
+            fetch._refuse_unless_public(url)
+        assert caught.value.reason == "blocked-IP"
+    assert calls == ["https://www.example.gov.in/Chandrayaan3.html"]
 
 
 def test_ssrf_does_not_follow_a_redirect_to_a_private_address(monkeypatch):
@@ -566,3 +604,86 @@ def test_linkedin_activity_id_is_the_date_and_the_page_is_not_fetched():
         assert calls == []
     finally:
         fetch._http_get = original
+
+
+def test_cache_only_skips_an_uncached_page(monkeypatch, caplog):
+    """A missing page is not downloaded, and the snippet is not quoted."""
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    caplog.set_level("INFO", logger="misinfo_agent.fetch")
+    page = fetch_page(_hit("https://example.com/missing", content="the snippet we must not quote"))
+    assert page.text == ""
+    assert page.fetched is False
+    assert page.fetch_status == "failed"
+    assert page.failure_reason == "not cached"
+    assert page.body_from == "none"
+    assert "skipped fetch" in caplog.text
+    assert "https://example.com/missing" in caplog.text
+
+
+def test_cache_only_reads_a_stored_page(monkeypatch, tmp_path):
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    monkeypatch.setattr(config, "PAGE_CACHE_DIR", tmp_path)
+    stored = fetch.Page(
+        url="https://example.com/kept",
+        text="The notes remain legal tender for everyday payments across the country.",
+        fetched=True,
+        fetch_status="ok",
+        body_from="http",
+        published_date="2020-01-02",
+        date_source="htmldate",
+    )
+    fetch._write_cache(stored.url, stored)
+    page = fetch_page(_hit(stored.url, content="snippet"))
+    assert page.fetch_status == "ok"
+    assert "legal tender" in page.text
+    assert page.published_date == "2020-01-02"
+
+
+def test_cache_only_does_not_use_raw_search_text(monkeypatch, caplog):
+    """Tavily's raw body is not the page cache. Cache-only leaves it unread."""
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    caplog.set_level("INFO", logger="misinfo_agent.fetch")
+    hit = _hit("https://example.com/raw", content="snippet")
+    hit.raw_content = " ".join(
+        ["The official notice says the notes remain legal tender."] * 20
+    )
+    page = fetch_page(hit)
+    assert page.text == ""
+    assert page.failure_reason == "not cached"
+    assert "skipped fetch" in caplog.text
+
+
+def test_cache_only_does_not_fetch_a_publication_date(monkeypatch, caplog):
+    import time
+
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    caplog.set_level("INFO", logger="misinfo_agent.fetch")
+    found = fetch.date_missing(
+        [
+            "https://example.com/2016/11/08/note",
+            "https://example.com/undated-story",
+        ],
+        deadline=time.monotonic() + 5,
+    )
+    assert found == {"https://example.com/2016/11/08/note": ("2016-11-08", "url")}
+    assert "skipped date fetch https://example.com/undated-story" in caplog.text
+    assert "2016/11/08" not in caplog.text
+
+
+def test_cache_only_reuses_a_saved_publication_date(monkeypatch, tmp_path):
+    """A date the live run already read must come back with no socket."""
+    import time
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    fetch._write_saved_date("https://www.example.com/undated-story", "2024-03-15", "htmldate")
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+
+    def boom(url):
+        raise AssertionError(url)
+
+    monkeypatch.setattr(fetch, "_download_for_date", boom)
+    found = fetch.date_missing(
+        ["https://example.com/undated-story"],
+        deadline=time.monotonic() + 5,
+    )
+    assert found == {"https://example.com/undated-story": ("2024-03-15", "htmldate")}

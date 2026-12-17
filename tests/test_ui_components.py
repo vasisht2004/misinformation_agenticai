@@ -149,7 +149,8 @@ def test_fixtures_cover_the_named_cards():
     assert "Model lean (not a verdict)" not in lean_html
     assert "Gemini's guess from memory" not in lean_html
     assert "fl-lean" not in lean_html
-    assert "No two independent credible sources were found." in lean_html
+    assert lean_model["unverifiable_plain"] == "No two independent credible sources were found."
+    assert "No two independent credible sources were found." not in lean_html
     seen = load_fixture("seen_before")
     assert seen.get("route") == "reuse_prior"
     assert "Seen before" in card_html(view_model(seen))
@@ -233,14 +234,18 @@ def test_seen_before_only_when_exact():
 
 
 def test_unverifiable_has_reason_instead_of_a_ring():
-    html = card_html(view_model({
+    model = view_model({
         "verdict": "Unverifiable",
         "confidence": 0.94,
         "unverifiable_reason": "no_credible_record",
-    }))
+    })
+    # The sentence stays on the card data. The verdict pill does not
+    # repeat it; the sufficiency expander is where a reader sees it.
+    assert model["unverifiable_plain"] == "No two independent credible sources were found."
+    html = card_html(model)
     assert "fl-ring" not in html
-    assert "evidence strength" not in html
-    assert "No two independent credible sources were found." in html
+    assert "evidence strength" not in html.lower()
+    assert "No two independent credible sources were found." not in html
     for verdict in ("False", "Misleading", "True"):
         decided = card_html(view_model({"verdict": verdict, "confidence": 0.8}))
         assert "fl-ring" in decided
@@ -376,14 +381,16 @@ def test_fast_step_is_a_dash_and_search_chip_warns():
 
 
 def test_states_29_card_hides_the_weak_match_and_does_not_contradict_itself():
-    html = card_html(view_model(load_fixture("states_29")))
+    model = view_model(load_fixture("states_29"))
+    html = card_html(model)
+    assert model["unverifiable_plain"] == "No two independent credible sources were found."
     assert "India has 29 states in total." in html
     assert "Seen before" not in html
     assert "Related past fact-checks" not in html
     assert "youturn" not in html
     assert "fl-ring" not in html
-    assert "evidence strength" not in html
-    assert "No two independent credible sources were found." in html
+    assert "evidence strength" not in html.lower()
+    assert "No two independent credible sources were found." not in html
     assert "Sources lean FALSE: 3 independent groups refute, 0 support (all tier 3-4)" in html
     assert "Model lean (not a verdict)" not in html
     assert "fl-lean" not in html
@@ -426,7 +433,7 @@ def test_image_out_of_context_card():
     html = _card("image_out_of_context")
     assert "fl-verdict-word is-context" in html
     assert "MISLEADING · OUT OF CONTEXT" in html
-    assert "color: #E8A33D" in html
+    assert "#B54708" in html
     assert "fl-ring" in html
     assert "Image check" in html
     assert "data:image/jpeg;base64," in html
@@ -536,7 +543,8 @@ def test_image_no_caption_card():
 
 
 def test_image_no_key_and_vision_banners():
-    html = _card("image_no_key")
+    model = view_model(load_fixture("image_no_key"))
+    html = card_html(model)
     banner = "Reverse image search isn't set up"
     assert vision_banner_text(view_model(load_fixture("image_no_key"))["image_provenance"]) == banner
     assert esc(banner) in html
@@ -550,7 +558,8 @@ def test_image_no_key_and_vision_banners():
     assert "A bridge in daylight" in html
     assert "a bridge" in html
     assert "daytime" in html
-    assert "Text sources cannot confirm what a picture shows." in html
+    assert model["unverifiable_plain"] == "Text sources cannot confirm what a picture shows."
+    assert "Text sources cannot confirm what a picture shows." not in html
     assert "data:image/jpeg;base64," in html
     cases = {
         "no_key": "Reverse image search isn't set up",
@@ -691,9 +700,9 @@ def test_explanation_chips_are_same_page_anchors():
     assert "[E9]" in html
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
-    assert review_nav_label(0) == "Review queue"
-    assert review_nav_label(3) == "Review queue :red-badge[3]"
-    assert review_nav_label("nope") == "Review queue"
+    assert review_nav_label(0) == "Review desk"
+    assert review_nav_label(3) == "Review desk :red-badge[3]"
+    assert review_nav_label("nope") == "Review desk"
 
 
 def test_card_citations_stay_on_the_page_and_sources_open_a_new_tab():
@@ -726,12 +735,15 @@ def test_card_citations_stay_on_the_page_and_sources_open_a_new_tab():
 def test_nav_is_session_buttons_and_target_highlights_the_row():
     assert "#ev-E1:target" in CSS
     assert ".fl-ev:target" in CSS
-    for key in ("nav_check", "nav_review", "nav_history", "nav_how"):
+    for key in ("nav_check", "nav_history", "nav_review", "nav_how"):
         assert f".st-key-{key}" in CSS
     page = Path("app/streamlit_app.py").read_text(encoding="utf-8")
     assert "tabs_html" not in page
-    for key in ("nav_check", "nav_review", "nav_history", "nav_how"):
+    for key in ("nav_check", "nav_history", "nav_review", "nav_how"):
         assert f'"{key}"' in page
+    assert 'expander("Settings")' in page
+    assert '"Cache only"' in page
+    assert '"Record submissions"' in page
     assert "st.button(shown, key=key" in page
     assert 'st.query_params["page"]' in page
     assert "_query_value(\"cite\")" not in page
@@ -767,18 +779,18 @@ if "kept" not in st.session_state:
         assert not at.exception
         assert at.button(key="nav_history").proto.type == "primary"
         assert at.button(key="nav_check").proto.type == "secondary"
-        assert at.button(key="nav_review").label == "Review queue :red-badge[3]"
-        at.button(key="nav_how").click().run(timeout=30)
-        assert at.query_params["page"] == "how"
+        assert at.button(key="nav_review").label == "Review desk :red-badge[3]"
+        at.button(key="nav_check").click().run(timeout=30)
+        assert at.query_params["page"] == "check"
         assert at.session_state["kept"] == "card"
-        assert at.button(key="nav_how").proto.type == "primary"
+        assert at.button(key="nav_check").proto.type == "primary"
 
         booked = AppTest.from_string(script)
         booked.query_params["page"] = "check"
         booked.query_params["fixture"] = "true"
         booked.run(timeout=30)
         assert not booked.exception
-        assert booked.button(key="nav_review").label == "Review queue"
+        assert booked.button(key="nav_review").label == "Review desk"
         booked.button(key="nav_history").click().run(timeout=30)
         assert booked.query_params["page"] == "history"
         assert booked.query_params["fixture"] == "true"
