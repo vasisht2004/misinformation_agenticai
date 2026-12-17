@@ -92,6 +92,10 @@ _CHECK_FAILED = "Checking failed partway through — please run this check again
 # sentence is the gate reason. It is not written into the model cache:
 # a failed call has no draft to store, and a later run must ask again.
 ASSESS_API_FAILURE = "Assessment step failed (API error), verdict withheld"
+# A cache-only run with no stored draft. Not an API error: nothing was
+# sent. The rules must not publish False, Misleading, or True without
+# the assessment the card's sentences come from.
+ASSESS_NOT_CACHED = "Assessment answer not cached, verdict withheld"
 
 
 class _AtomicDraft(BaseModel):
@@ -207,6 +211,8 @@ def assess(state: dict) -> dict:
     # A 503 that survived the retries is not a missing category. The
     # card withholds it as an API failure, which is a different reason
     # from a draft that simply stored no category.
+    if any(note == "The assess answer was not cached." for note in notes):
+        return _assess_not_cached(state, notes)
     if any(note.startswith("The assess call failed") for note in notes):
         return _assess_api_failure(state, notes)
     explanations, kinds = _per_atomic(state, evidence, draft, notes)
@@ -292,6 +298,44 @@ def assess(state: dict) -> dict:
     )
     if extra_flags is not None:
         packed["red_flags"] = extra_flags
+    return packed
+
+
+def _assess_not_cached(state: dict, notes: list[str]) -> dict:
+    """Unverifiable. The rules do not stand in for a missing draft.
+
+    Cache-only skipped the assess call because this prompt has no saved
+    answer. A refuted table must not become False or Misleading until
+    that answer is stored. The sentence is the reason the card shows.
+    """
+    notes.append("The verdict is withheld because the assess answer was not cached.")
+    reasons = [str(item) for item in (state.get("gate_reasons") or []) if str(item).strip()]
+    if ASSESS_NOT_CACHED not in reasons:
+        reasons.append(ASSESS_NOT_CACHED)
+    core = _core_id(state)
+    packed = _pack(
+        verdict="Unverifiable",
+        confidence=_confidence(state, "Unverifiable", core, _core_status(state)),
+        explanation=ASSESS_NOT_CACHED,
+        true_version="",
+        correction=ASSESS_NOT_CACHED,
+        what_we_found="",
+        caveats=[],
+        citations=[],
+        atomic_results=[
+            {
+                "atomic_id": aid,
+                "explanation": ASSESS_NOT_CACHED,
+                "refute_kind": None,
+                "citations": [],
+            }
+            for aid in _atomic_ids(state)
+        ],
+        notes=notes,
+        needs_human=True,
+        unverifiable_reason="assess_not_cached",
+    )
+    packed["gate_reasons"] = reasons
     return packed
 
 
@@ -725,6 +769,11 @@ def _draft(state: dict, evidence: list[dict], notes: list[str]) -> _Draft | None
     except LLMQuotaError:
         raise
     except LLMError as exc:
+        # A cache-only miss never called the model. The reason is the
+        # missing file, not an API error, and the verdict is withheld.
+        if str(exc.reason).startswith("llm cache miss"):
+            notes.append("The assess answer was not cached.")
+            return None
         notes.append(
             f"The assess call failed ({exc.reason}), so the text is built from the evidence rows."
         )

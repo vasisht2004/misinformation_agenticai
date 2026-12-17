@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -31,6 +32,7 @@ from pydantic import BaseModel, ValidationError
 import misinfo_agent.config as config
 
 T = TypeVar("T", bound=BaseModel)
+_log = logging.getLogger(__name__)
 
 # One try plus this many retries. A third identical failure is the caller's
 # problem; looping longer would stall the graph on a prompt the model cannot
@@ -141,6 +143,14 @@ def call_structured(
             quota_wait_s=0.0,
         )
         return cached
+
+    # Same rule as a page fetch. A demo that is replaying the cache must
+    # not open a socket when this prompt has no saved answer. The key is
+    # the filename, not the prompt: the prompt quotes the submission.
+    if _FAKE is None and _search_cache_only():
+        missing = cache_path.name if cache_path is not None else "cache-disabled"
+        _log.info("llm cache miss, skipped %s %s", purpose, missing)
+        raise LLMError(purpose, f"llm cache miss, skipped {missing}")
 
     reason = "the model call failed"
     retries = 0
@@ -276,6 +286,17 @@ def _parse(schema: type[T], raw) -> T:
     # A fake that returns a list, or a model that returns prose, is the same
     # kind of failure as a schema miss: retry, then tell the caller.
     raise _Retryable("output did not match the schema")
+
+
+def _search_cache_only() -> bool:
+    """SEARCH_CACHE_ONLY, the same switch fetch.py already honours.
+
+    Imported here so this module can stay the only Gemini client. search
+    does not import llm, so the lookup is one way.
+    """
+    from misinfo_agent.search import cache_only_enabled
+
+    return cache_only_enabled()
 
 
 def _model_name() -> str:

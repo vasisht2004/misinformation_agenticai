@@ -452,6 +452,39 @@ def test_empty_explanation_uses_the_evidence_template():
     assert out["correction_message"]
 
 
+def test_cache_only_assess_miss_withholds_the_verdict(monkeypatch, tmp_path):
+    """No stored assess answer means Unverifiable, not the rules' label.
+
+    The table would be False once a draft names the kind. Cache-only
+    must not publish that when the draft was never stored, and the card
+    has to say why.
+    """
+    from app.components import card_html, view_model
+
+    monkeypatch.setattr(config, "LLM_CACHE", True)
+    monkeypatch.setattr(config, "LLM_CACHE_DIR", tmp_path / "llm")
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    clear_fake()
+    state = _ready(
+        [_refutes(1, "a.com", 1, quote="The notice was not issued."), _refutes(2, "b.com", 2)],
+        [_claim("A1", "A cure claim.", core=True)],
+    )
+    out = assess(state)
+    assert out["verdict"] == "Unverifiable"
+    assert out["verdict"] not in {"False", "Misleading", "True"}
+    assert "Assessment answer not cached, verdict withheld" in out["gate_reasons"]
+    assert out["explanation"] == "Assessment answer not cached, verdict withheld"
+    assert "Assessment step failed (API error), verdict withheld" not in out["gate_reasons"]
+    model = view_model(out)
+    assert model["verdict"] == "Unverifiable"
+    assert model["verdict"] not in {"False", "Misleading", "True"}
+    html = card_html(model)
+    assert "Unverifiable" in html
+    assert "Assessment answer not cached, verdict withheld" in html
+    written = list((tmp_path / "llm").rglob("*")) if (tmp_path / "llm").exists() else []
+    assert written == []
+
+
 def test_llm_failure_withholds_the_verdict():
     state = _ready(
         [_refutes(1, "a.com", 1, quote="The claim is false."), _refutes(2, "b.com", 2)],

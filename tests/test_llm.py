@@ -6,6 +6,7 @@ only for the missing-key case, and the key is blanked first.
 """
 
 import json
+import logging
 import os
 import subprocess
 import sys
@@ -124,6 +125,29 @@ def test_cache_hit_does_not_call_the_fake_again(monkeypatch):
     # cache key, otherwise extract would reuse a text answer for a new photo.
     call_structured("same words", Note, purpose="extract", images=[b"\xff\xd8\xff"])
     assert len(calls) == 2
+
+
+def test_cache_only_miss_does_not_open_a_gemini_socket(monkeypatch, caplog):
+    """A missing prompt file is skipped. The client is not built.
+
+    Page fetch already does this for a URL. The same switch has to stop
+    a demo from calling Gemini when the answer was never stored.
+    """
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    monkeypatch.setattr(config, "LLM_CACHE", True)
+    clear_fake()
+    with caplog.at_level(logging.INFO, logger="misinfo_agent.llm"):
+        with pytest.raises(LLMError) as caught:
+            call_structured("never seen before", Note, purpose="assess")
+    message = str(caught.value)
+    assert message.startswith("assess: llm cache miss, skipped ")
+    assert message.endswith(".json")
+    assert "offline test tried to create a Gemini client" not in message
+    assert any(
+        record.message.startswith("llm cache miss, skipped assess ")
+        and record.message.endswith(".json")
+        for record in caplog.records
+    )
 
 
 def test_real_call_without_a_key_raises_a_clear_error(monkeypatch):
