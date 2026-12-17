@@ -11,7 +11,9 @@ pytest                 # offline; does not spend a key
 streamlit run app/streamlit_app.py
 ```
 
-The title is two lines, AGENTIC AI SYSTEM and FOR MISINFORMATION DETECTION. The ✦ is coral. The app sets `SEARCH_CACHE_ONLY`, so a demo reads the search cache and does not call Tavily. A live check unsets that variable. `RECORD_SUBMISSIONS` stays off unless the sidebar switch is on.
+The header is one white bar. On the left are the IIMB and CSITM logos and the title "Agentic AI System for Misinformation Detection". On the right are Check, History, Review desk, and How it works.
+
+The check page ends with a collapsed Settings expander. Cache only is on: a search that is not already cached does not call Tavily, and an article page is read only from `data/cache/pages/`. A page that is not cached is skipped and logged. Turning cache only off allows a live search and a live page fetch. Record submissions stays off unless that switch is on.
 
 Tesseract has to be installed. Without it, a screenshot has no OCR text.
 
