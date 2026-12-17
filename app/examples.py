@@ -4,6 +4,12 @@
 does not show it. The cache fill compares the pipeline's verdict with
 this label and does not change a rule when they differ.
 
+`thread_id` is the stored run the button replays. The assess prompt
+includes the day the claim was checked, so the same cached pages hash
+to a new key after midnight and a cache-only re-run withholds the
+verdict. Replaying this thread shows the run that already landed on
+`expected`. A claim typed into the box still goes through the pipeline.
+
 A photo's `input` is the caption. The file named by `image` lives under
 data/examples/photos/, which is gitignored with the rest of data/.
 """
@@ -58,6 +64,7 @@ TEXT = (
             "5.5 lakh rupees in a week."
         ),
         "expected": "False",
+        "thread_id": "93662c072f664e9fa7bca1226bff13e5",
     },
     {
         "title": "WhatsApp blue ticks",
@@ -67,11 +74,13 @@ TEXT = (
             "surveillance and legal action."
         ),
         "expected": "False",
+        "thread_id": "685cd66d485c470a9ebe9f3c9ea520df",
     },
     {
         "title": "XBB mask advisory",
         "input": _XBB,
         "expected": "False",
+        "thread_id": "11d1cac16c7a41278b4ccb588c6b39c3",
     },
     {
         "title": "Singapore COVID aspirin",
@@ -80,11 +89,13 @@ TEXT = (
             "bacteria and treated patients using aspirin and paracetamol."
         ),
         "expected": "False",
+        "thread_id": "79e04dac8e3c41fca9cc36ecaf417f8f",
     },
     {
         "title": "RBI established 1935",
         "input": "The Reserve Bank of India was established in 1935.",
         "expected": "True",
+        "thread_id": "b1a25646b27d4853b862b43fddb227cd",
     },
 )
 
@@ -93,6 +104,7 @@ LINK = (
         "title": "Chandrayaan-3",
         "input": "https://www.isro.gov.in/Chandrayaan3.html",
         "expected": "True",
+        "thread_id": "d931fb1351d94856a5a37e5dffb9b958",
     },
 )
 
@@ -105,6 +117,7 @@ PHOTO = (
         ),
         "image": "assam.jpg",
         "expected": "Misleading",
+        "thread_id": "2060beac05b34a6c962f4735674a84d9",
     },
     {
         "title": "Punjab floods raft",
@@ -114,12 +127,14 @@ PHOTO = (
         ),
         "image": "punjab_raft.jpg",
         "expected": "Misleading",
+        "thread_id": "dd6531da6aca4d67a5462eea05610a01",
     },
     {
         "title": "Cyclone Ditwah bridge",
         "input": "Image shows a bridge submerged by Cyclone Ditwah in Sri Lanka.",
         "image": "ditwah_bridge.jpg",
         "expected": "Misleading",
+        "thread_id": "99c2e222b4c245809b4bac378eb4c6b9",
     },
     {
         "title": "Crocodile in Patna",
@@ -129,6 +144,7 @@ PHOTO = (
         ),
         "image": "patna_crocodile.jpg",
         "expected": "Misleading",
+        "thread_id": "9418d38fd87d4cd2952f535bf958ab1d",
     },
 )
 

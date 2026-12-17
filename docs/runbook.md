@@ -17,6 +17,8 @@ The check page ends with a collapsed Settings expander. Cache only is on: a sear
 
 After any change to a prompt, a gate setting, or the model, run every demo example once live so the search, page, Gemini, and Vision caches are filled again. Then run the same examples cache-only with the network blocked. A missing assess answer withholds the verdict as Unverifiable ("Assessment answer not cached, verdict withheld") instead of publishing False, Misleading, or True.
 
+The assess prompt includes the claim date, so cached assess answers only match on the same day. Demo buttons replay pinned runs (thread ids in app/examples.py), so they work on any day; typed claims in cache-only mode will withhold after the day changes.
+
 Tesseract has to be installed. Without it, a screenshot has no OCR text.
 
 One claim from the terminal:

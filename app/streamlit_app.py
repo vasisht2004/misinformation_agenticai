@@ -39,6 +39,7 @@ import streamlit as st
 
 import misinfo_agent.config as config
 from app import components, theme
+from app.demo_replay import ReplayError, load_pinned_run
 from app.examples import LINK, PHOTO, TEXT, photo_path
 from app.pipeline_stream import display_hold, stream_pipeline
 from misinfo_agent.fetch import FetchError
@@ -448,17 +449,22 @@ def _apply_example() -> None:
         st.session_state.claim_text = pending["text"]
         st.session_state.example_image = None
     elif pending["mode"] == "Image":
-        st.session_state.example_image = pending["image"]
+        # A missing file still replays the stored card. The preview is
+        # the only thing that needs the bytes.
+        st.session_state.example_image = pending.get("image")
         st.session_state.caption_text = pending.get("caption") or ""
     elif pending["mode"] == "Link":
         st.session_state.link_url = pending["url"]
 
 
 def _queue_example(mode: str, example: dict) -> None:
-    """Store the button's claim so the next pass can fill the widget.
+    """Fill the form, then replay the pinned run instead of the pipeline.
 
     The photo bytes come from data/examples/photos/, which is not in git.
     A missing file is a caption on the form, not a crash of the page.
+    The stored thread still plays: the verdict is already in the checkpoint,
+    and the picture is only the preview. A claim typed into the box and
+    sent with Check claim does not call this.
     """
     if mode == "Image":
         path = photo_path(example["image"])
@@ -466,19 +472,32 @@ def _queue_example(mode: str, example: dict) -> None:
             payload = path.read_bytes()
         except OSError:
             st.session_state.form_error = "That example photo is not on this machine."
-            return
+            st.session_state.pending_fill = {
+                "mode": "Image",
+                "caption": example["input"],
+            }
+        else:
+            st.session_state.form_error = None
+            st.session_state.pending_fill = {
+                "mode": "Image",
+                "image": payload,
+                "caption": example["input"],
+            }
+    else:
         st.session_state.form_error = None
-        st.session_state.pending_fill = {
-            "mode": "Image",
-            "image": payload,
-            "caption": example["input"],
-        }
+        if mode == "Link":
+            st.session_state.pending_fill = {"mode": "Link", "url": example["input"]}
+        else:
+            st.session_state.pending_fill = {"mode": "Text", "text": example["input"]}
+    thread_id = str(example.get("thread_id") or "").strip()
+    if not thread_id:
         return
-    st.session_state.form_error = None
-    if mode == "Link":
-        st.session_state.pending_fill = {"mode": "Link", "url": example["input"]}
-        return
-    st.session_state.pending_fill = {"mode": "Text", "text": example["input"]}
+    _start_job({
+        "page": "check",
+        "action": "replay",
+        "thread_id": thread_id,
+        "mode": mode,
+    })
 
 
 def _start_job(job: dict) -> None:
@@ -517,11 +536,16 @@ def _clear_flags() -> None:
 def _run_job() -> None:
     job = st.session_state.get("job") or {}
     try:
-        _run_flags(job)
-        if job.get("action") == "review":
-            _run_review(job)
+        # A pinned example reads a checkpoint. It must not flip the
+        # search flag or load the checker: those are for a live claim.
+        if job.get("action") == "replay":
+            _run_replay(job)
         else:
-            _run_check(job)
+            _run_flags(job)
+            if job.get("action") == "review":
+                _run_review(job)
+            else:
+                _run_check(job)
     except Exception as exc:
         log.exception("check failed")
         print(f"APP_ERROR {type(exc).__name__}: {exc}", flush=True)
@@ -614,6 +638,52 @@ def _run_check(job: dict):
     finally:
         if image_path is not None:
             image_path.unlink(missing_ok=True)
+
+
+def _run_replay(job: dict) -> None:
+    """Paint the six stages from a stored run, then the card that run wrote.
+
+    The hold is the same one a cache-only check uses, so a stored run
+    does not flash through the row. Nothing here calls the graph.
+    """
+    try:
+        loaded = load_pinned_run(job.get("thread_id") or "")
+    except ReplayError as exc:
+        raise RuntimeError(str(exc)) from exc
+    state = loaded["state"]
+    ran = list(loaded["ran"])
+    reveal = 0
+    shown_at = time.perf_counter()
+    placeholder = st.empty()
+
+    def _paint(limit: int) -> None:
+        placeholder.markdown(
+            components.stepper_html(ran, state, reveal=limit, settled=False),
+            unsafe_allow_html=True,
+        )
+
+    _paint(reveal)
+    target = components.flow_target(ran, state)
+    while reveal < target:
+        shown_at = display_hold(True, shown_at)
+        reveal += 1
+        _paint(reveal)
+        shown_at = time.perf_counter()
+    display_hold(True, shown_at)
+    st.session_state.check_view = {
+        "status": loaded["status"],
+        "state": state,
+        "result": loaded["result"],
+        "review": {},
+        "ran": ran,
+        "thread_id": loaded["thread_id"],
+        "mode": "replay",
+    }
+    verdict = (loaded["result"] or state).get("verdict")
+    print(
+        f"APP replay thread={loaded['thread_id']} verdict={verdict}",
+        flush=True,
+    )
 
 
 def _run_review(job: dict) -> None:
