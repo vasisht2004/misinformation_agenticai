@@ -46,7 +46,7 @@ def sufficiency(card: dict) -> None:
 
 def case_workspace(card: dict, thread_id: str, *, reviewer_id: str, submit) -> None:
     """submit receives a job; authentication is rechecked when it is executed."""
-    st.caption("REVIEW DESK / CASE RECORD")
+    st.caption("Case record")
     st.subheader(card.get("claim") or "Claim details unavailable")
     pending = bool(card.get("needs_human") or card.get("provisional"))
     if pending:

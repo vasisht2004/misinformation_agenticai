@@ -16,7 +16,7 @@ November credits. The counter over-counts; the cap is 1000 until 1 Dec.
 
 from __future__ import annotations
 
-import io
+import base64
 import logging
 import os
 import socket
@@ -38,6 +38,7 @@ import streamlit as st
 
 import misinfo_agent.config as config
 from app import components, theme
+from app.examples import LINK, PHOTO, TEXT, photo_path
 from app.pipeline_stream import stream_pipeline
 from misinfo_agent.fetch import FetchError
 from misinfo_agent.llm import LLMError, LLMQuotaError
@@ -64,16 +65,6 @@ _NETWORK = (
     requests.RequestException,
 )
 
-_TEXT_EXAMPLES = (
-    # The garlic forward stayed Unverifiable: two tier-4 pages, and the
-    # search cap was already used, so the gate could not decide. This
-    # sentence is one of the 40 repeat rumours the memory already answered.
-    {"label": "Domino's KitKat pizza", "text": "Domino's is officially launching a KitKat pizza."},
-    {"label": "HSBC leaves Sri Lanka", "text": "HSBC Bank is completely withdrawing from Sri Lanka"},
-    {"label": "Hot lemon water and coronavirus", "text": "Drinking hot water with lemon kills coronavirus"},
-    {"label": "Hot lemon water and cancer", "text": "Drinking hot lemon water kills cancer cells"},
-)
-
 # "Withheld (error)" is not a verdict the gate chose. An assess API
 # failure is stored as Unverifiable so the card still has a sentence.
 # The two history charts keep that outage off the Unverifiable count
@@ -82,8 +73,10 @@ _VERDICT_RANGE = [
     "False", "Misleading", "True", "Unverifiable", "Other", "Withheld", "Undecided",
     "Withheld (error)",
 ]
+# Same pills as the card. Withheld (error) stays the grey that is not
+# Unverifiable, so an outage is not painted as a decision.
 _VERDICT_COLORS = [
-    "#E05A47", "#E8A33D", "#3FB27F", "#7C8AA5", "#5B6475", "#5B6475", "#5B6475",
+    "#B42318", "#B54708", "#1E6B3A", "#6B7280", "#1F2328", "#1F2328", "#1F2328",
     "#9AA0A6",
 ]
 _WITHHELD_ERROR = "Withheld (error)"
@@ -429,6 +422,7 @@ def _init_state() -> None:
     st.session_state.setdefault("demo_cache_only", True)
     st.session_state.setdefault("record_submissions", False)
     st.session_state.setdefault("input_mode", "Text")
+    st.session_state.setdefault("input_label", "Text")
     st.session_state.setdefault("claim_text", "")
     st.session_state.setdefault("link_url", "")
     st.session_state.setdefault("caption_text", "")
@@ -442,7 +436,13 @@ def _apply_example() -> None:
         return
     # Applied before the widgets exist. Setting a widget key after the
     # widget is drawn is rejected, so the chip only stores a request.
-    st.session_state.input_mode = pending["mode"]
+    # The segmented control shows a label. The job still stores Text,
+    # Link, or Image, which is what the pipeline already understands.
+    st.session_state.input_label = {
+        "Text": "Text",
+        "Link": "Link",
+        "Image": "Photo + caption",
+    }.get(pending["mode"], "Text")
     if pending["mode"] == "Text":
         st.session_state.claim_text = pending["text"]
         st.session_state.example_image = None
@@ -453,27 +453,31 @@ def _apply_example() -> None:
         st.session_state.link_url = pending["url"]
 
 
-@st.cache_data(show_spinner=False)
-def _schools_screenshot() -> bytes:
-    """The same one-sentence card the examples use. Pixels, not a file in git."""
-    from PIL import Image, ImageDraw, ImageFont
+def _queue_example(mode: str, example: dict) -> None:
+    """Store the button's claim so the next pass can fill the widget.
 
-    image = Image.new("RGB", (1200, 460), "#0F1B36")
-    draw = ImageDraw.Draw(image)
-    draw.rectangle((64, 70, 1136, 390), fill="#0A0B0E", outline="#1E2A45", width=2)
-    try:
-        font = ImageFont.truetype("/System/Library/Fonts/Supplemental/Arial.ttf", 48)
-    except OSError:
-        font = ImageFont.load_default()
-    lines = ["All Bengaluru schools closed till Monday", "due to heavy rain"]
-    y = 150
-    for line in lines:
-        width = draw.textlength(line, font=font)
-        draw.text(((1200 - width) / 2, y), line, font=font, fill="#F2F0EA")
-        y += 68
-    buffer = io.BytesIO()
-    image.save(buffer, format="PNG")
-    return buffer.getvalue()
+    The photo bytes come from data/examples/photos/, which is not in git.
+    A missing file is a caption on the form, not a crash of the page.
+    """
+    if mode == "Image":
+        path = photo_path(example["image"])
+        try:
+            payload = path.read_bytes()
+        except OSError:
+            st.session_state.form_error = "That example photo is not on this machine."
+            return
+        st.session_state.form_error = None
+        st.session_state.pending_fill = {
+            "mode": "Image",
+            "image": payload,
+            "caption": example["input"],
+        }
+        return
+    st.session_state.form_error = None
+    if mode == "Link":
+        st.session_state.pending_fill = {"mode": "Link", "url": example["input"]}
+        return
+    st.session_state.pending_fill = {"mode": "Text", "text": example["input"]}
 
 
 def _start_job(job: dict) -> None:
@@ -599,17 +603,22 @@ def _show_error(page: str) -> None:
         st.error(message)
 
 
-def _dark(chart: alt.Chart) -> alt.Chart:
+def _chart_theme(chart: alt.Chart) -> alt.Chart:
+    """Light chart chrome. The series colours come from _VERDICT_COLORS."""
     return (
         chart.configure(background="transparent")
         .configure_view(strokeWidth=0)
         .configure_axis(
-            labelColor="#F2F0EA",
-            titleColor="#A7B0C2",
-            gridColor="#1E2A45",
-            domainColor="#1E2A45",
+            labelColor="#5F6670",
+            titleColor="#5F6670",
+            gridColor="#E6E3DD",
+            domainColor="#E6E3DD",
+            labelFont="Inter, sans-serif",
+            titleFont="Inter, sans-serif",
+            labelLimit=140,
         )
-        .configure_legend(labelColor="#F2F0EA", titleColor="#A7B0C2")
+        .configure_legend(labelColor="#1F2328", titleColor="#5F6670")
+        .configure_title(color="#1F2328", font="Space Grotesk, sans-serif", fontSize=16)
     )
 
 
@@ -637,6 +646,23 @@ def _filter_rows(rows, stances, tiers, highlight: str) -> list[dict]:
     return kept
 
 
+def _evidence_title(rows: list) -> str:
+    """The evidence card heading. Counts what this card is showing.
+
+    Groups, not pages: two rows that share a group id are one group.
+    The words stay lower case so the heading is a label, not a chart.
+    """
+    groups = set()
+    for row in rows:
+        if isinstance(row, dict):
+            groups.add(str(row.get("group_id") or row.get("netloc") or "ungrouped"))
+    passages = len(rows)
+    group_count = len(groups)
+    passage_word = "passage" if passages == 1 else "passages"
+    group_word = "independent group" if group_count == 1 else "independent groups"
+    return f"Evidence · {passages} {passage_word}, {group_count} {group_word}"
+
+
 def _render_card(model: dict, *, highlight: str = "") -> None:
     ids = [row.get("id") for row in model.get("evidence") or [] if isinstance(row, dict) and row.get("id")]
     # C1 is the reused fact-check. A similar or none hit is not that chip.
@@ -646,7 +672,13 @@ def _render_card(model: dict, *, highlight: str = "") -> None:
     banner = components.search_banner_html(model)
     if banner:
         st.markdown(banner, unsafe_allow_html=True)
-    st.markdown(components.verdict_html(model), unsafe_allow_html=True)
+    with st.container(border=True):
+        st.markdown(components.verdict_html(model), unsafe_allow_html=True)
+        # Flag chips sit on the verdict card. The heading would be a
+        # second title under the claim, so the page asks for the chips only.
+        signs = components.warning_signs_html(model, heading=False)
+        if signs:
+            st.markdown(signs, unsafe_allow_html=True)
     image_block = components.image_check_html(model)
     if image_block:
         st.markdown(image_block, unsafe_allow_html=True)
@@ -656,77 +688,92 @@ def _render_card(model: dict, *, highlight: str = "") -> None:
     source_lean = components.evidence_lean_html(model)
     if source_lean:
         st.markdown(source_lean, unsafe_allow_html=True)
-    seen = components.seen_html(model)
-    if seen:
-        st.markdown(seen, unsafe_allow_html=True)
     if (model.get("report_card") or {}).get("human_edited"):
         st.caption("The explanation is the original automated analysis. The revised correction records the reviewer’s conclusion.")
-    # Chips are #ev-E1 anchors. A query link would open a new session.
-    explanation = components.explanation_html(model.get("explanation", ""), ids)
-    if explanation:
-        st.markdown(components.eyebrow("Explanation"), unsafe_allow_html=True)
-        st.markdown(explanation, unsafe_allow_html=True)
-    rows = model.get("evidence") or []
-    st.markdown(components.eyebrow("Evidence"), unsafe_allow_html=True)
-    if rows:
-        stance_pick = st.pills(
-            "Stance",
-            list(_STANCES),
-            selection_mode="multi",
-            default=list(_STANCES),
-            key="stance_filter",
-        )
-        tier_pick = st.pills(
-            "Tier",
-            list(_TIERS),
-            selection_mode="multi",
-            default=list(_TIERS),
-            key="tier_filter",
-        )
-        # None means the widget has not answered yet. An empty list is
-        # a reader who turned every pill off, and that should hide rows.
-        # Both pills filter this evidence list. They are not a chart control.
-        if stance_pick is None:
-            stance_pick = list(_STANCES)
-        else:
-            stance_pick = list(stance_pick)
-        if tier_pick is None:
-            tier_pick = list(_TIERS)
-        else:
-            tier_pick = list(tier_pick)
-        shown = _filter_rows(rows, stance_pick, tier_pick, highlight)
-        st.markdown(
-            components.evidence_html(
-                shown,
-                highlight=highlight,
-                core_detail_only_ids=model.get("core_detail_only_ids") or [],
-            ),
-            unsafe_allow_html=True,
-        )
-    else:
-        st.caption("No evidence rows.")
-    signs = components.warning_signs_html(model)
-    if signs:
-        st.markdown(signs, unsafe_allow_html=True)
+
     true_version = str(model.get("true_version") or "").strip()
     found = str(model.get("what_we_found") or "").strip()
-    if true_version:
-        st.markdown(components.eyebrow("What's actually true"), unsafe_allow_html=True)
-        st.markdown(f"<p>{components.esc(true_version)}</p>", unsafe_allow_html=True)
-    elif found:
-        st.markdown(components.eyebrow("What we found"), unsafe_allow_html=True)
-        st.markdown(f"<p>{components.esc(found)}</p>", unsafe_allow_html=True)
+    # Citations in the true-version are the same #ev-E1 chips as the
+    # explanation. A query link would open a new session.
+    truth = true_version or found
     correction = components.correction_text(model)
-    if correction:
-        st.markdown(components.eyebrow("Correction"), unsafe_allow_html=True)
-        if model.get("provisional"):
-            st.caption("Provisional. A reviewer has not accepted this wording yet.")
-        # st.code has a copy button. The text is not interpreted as HTML.
-        st.code(correction, language=None)
+    truth_col, correction_col = st.columns(2, gap="medium")
+    with truth_col:
+        with st.container(border=True, key="truth_card"):
+            st.markdown("<p class='card-title'>What's actually true</p>", unsafe_allow_html=True)
+            if truth:
+                st.markdown(components.explanation_html(truth, ids), unsafe_allow_html=True)
+            else:
+                st.caption("No correction text was recorded.")
+    with correction_col:
+        with st.container(border=True, key="correction_card"):
+            st.markdown("<p class='card-title'>Correction to forward</p>", unsafe_allow_html=True)
+            if model.get("provisional") and correction:
+                st.caption("Provisional. A reviewer has not accepted this wording yet.")
+            if correction:
+                # st.code has a copy button. The text is not interpreted as HTML.
+                st.code(correction, language=None)
+            else:
+                st.caption("No correction text was recorded.")
+
+    rows = model.get("evidence") or []
+    with st.container(border=True):
+        if rows:
+            title_slot = st.empty()
+            stance_pick = st.pills(
+                "Stance",
+                list(_STANCES),
+                selection_mode="multi",
+                default=list(_STANCES),
+                key="stance_filter",
+            )
+            tier_pick = st.pills(
+                "Tier",
+                list(_TIERS),
+                selection_mode="multi",
+                default=list(_TIERS),
+                key="tier_filter",
+            )
+            # None means the widget has not answered yet. An empty list is
+            # a reader who turned every pill off, and that should hide rows.
+            # Both pills filter this evidence list. They are not a chart control.
+            if stance_pick is None:
+                stance_pick = list(_STANCES)
+            else:
+                stance_pick = list(stance_pick)
+            if tier_pick is None:
+                tier_pick = list(_TIERS)
+            else:
+                tier_pick = list(tier_pick)
+            shown = _filter_rows(rows, stance_pick, tier_pick, highlight)
+            title_slot.markdown(
+                f"<p class='card-title'>{components.esc(_evidence_title(shown))}</p>",
+                unsafe_allow_html=True,
+            )
+            st.markdown(
+                components.evidence_html(
+                    shown,
+                    highlight=highlight,
+                    core_detail_only_ids=model.get("core_detail_only_ids") or [],
+                ),
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown("<p class='card-title'>Evidence · 0 passages, 0 independent groups</p>", unsafe_allow_html=True)
+            st.caption("No evidence rows.")
     from app.review_desk import downloads, sufficiency
-    st.caption("Heuristic confidence score; not a calibrated probability of truth.")
+    report_card = model.get("report_card") or model
+    plain = str(model.get("unverifiable_plain") or "").strip()
+    sufficiency_report = report_card.get("sufficiency") if isinstance(report_card, dict) else None
+    recorded = []
+    if isinstance(sufficiency_report, dict):
+        recorded = [str(item).strip() for item in (sufficiency_report.get("reasons") or [])]
     with st.expander("Evidence sufficiency & report"):
-        report_card = model.get("report_card") or model
+        # The verdict card does not repeat this sentence. It lives here,
+        # once, and only when the sufficiency list does not already have it.
+        if plain and plain not in recorded:
+            st.text(plain)
+        st.caption("Heuristic confidence score; not a calibrated probability of truth.")
         sufficiency(report_card)
         downloads(report_card, key="check_report")
     queries = model.get("queries") or []
@@ -795,37 +842,74 @@ def _interrupt_model(saved: dict) -> dict:
     return components.view_model(state, None)
 
 
+_LABEL_MODE = {"Text": "Text", "Link": "Link", "Photo + caption": "Image"}
+
+
+def _check_settings() -> None:
+    """The two run switches. Collapsed, so the card stays the page.
+
+    Defaults are set before this widget exists: cache-only on, recording
+    off. The keys are the same ones the job reads, so a toggle still
+    changes the next check and nothing else.
+    """
+    with st.expander("Settings"):
+        st.toggle(
+            "Cache only",
+            key="demo_cache_only",
+            help=(
+                "On by default. A search that is not already cached returns nothing "
+                "instead of calling Tavily, and an article is read only from the page cache. "
+                "A page that is not cached is skipped."
+            ),
+        )
+        st.toggle(
+            "Record submissions",
+            key="record_submissions",
+            help=(
+                "Off unless you turn it on. A check here is not another person "
+                "forwarding the message. Priority reads that count as reach."
+            ),
+        )
+
+
+def _check_close() -> None:
+    st.markdown(
+        "<p class='site-foot'>Verdicts come from fixed rules over cited sources.</p>",
+        unsafe_allow_html=True,
+    )
+    _check_settings()
+
+
 def _page_check(fixture: str) -> None:
     _apply_example()
-    st.markdown(components.hero_html() + components.marquee_html(config.DOMAINS), unsafe_allow_html=True)
-    st.markdown(components.eyebrow("Check a forward"), unsafe_allow_html=True)
     with st.container(border=True):
-        mode = st.segmented_control(
+        shown = st.segmented_control(
             "Input",
-            ["Text", "Link", "Image"],
-            key="input_mode",
+            ["Text", "Link", "Photo + caption"],
+            key="input_label",
             label_visibility="collapsed",
         )
-        if mode not in {"Text", "Link", "Image"}:
-            mode = "Text"
+        mode = _LABEL_MODE.get(shown, "Text")
         uploaded = None
         if mode == "Text":
             st.text_area(
                 "Message",
                 key="claim_text",
-                height=180,
+                height=140,
                 placeholder="Paste a claim or a WhatsApp forward",
+                label_visibility="collapsed",
             )
         elif mode == "Link":
-            st.text_input("Link", key="link_url", placeholder="https://")
+            st.text_input("Link", key="link_url", placeholder="https://", label_visibility="collapsed")
         else:
             st.markdown(components.image_prompt_html(), unsafe_allow_html=True)
             preview = st.session_state.get("example_image")
             if preview:
                 st.image(preview, width=420)
-                st.caption("Example screenshot ready.")
-                if st.button("Remove example screenshot"):
+                st.caption("Example photo ready.")
+                if st.button("Remove example photo"):
                     st.session_state.example_image = None
+                    st.session_state.caption_text = ""
                     st.rerun()
             uploaded = st.file_uploader(
                 "Image",
@@ -835,73 +919,43 @@ def _page_check(fixture: str) -> None:
             if uploaded is not None and not preview:
                 st.image(uploaded.getvalue(), width=420)
             st.text_input("Caption (optional)", key="caption_text", placeholder="Add a caption if the image needs one")
-        st.markdown(_quota_html(), unsafe_allow_html=True)
-        with st.expander("Run options"):
-            st.toggle(
-                "Demo mode (cache only)",
-                key="demo_cache_only",
-                help=(
-                    "On by default. A search that is not already cached returns nothing "
-                    "instead of calling Tavily. The counter is ahead of the real balance; the cap is 1000 until 1 Dec."
-                ),
-            )
-            st.toggle(
-                "Record submission",
-                key="record_submissions",
-                help=(
-                    "Off unless you turn it on. A check here is not another person "
-                    "forwarding the message. Priority reads that count as reach."
-                ),
-            )
-        if st.button("Check this", type="primary", key="check_this"):
-            if fixture:
-                st.session_state.form_error = (
-                    "This screen is a recorded fixture. Remove ?fixture= from the address to run a check."
-                )
-            else:
-                _submit_check(mode, uploaded)
+        examples, action = st.columns([5, 1], vertical_alignment="center")
+        with examples:
+            rows = PHOTO if mode == "Image" else LINK if mode == "Link" else TEXT
+            with st.container(horizontal=True, gap="small"):
+                for index, example in enumerate(rows):
+                    if st.button(example["title"], key=f"example_{mode}_{index}"):
+                        _queue_example(mode, example)
+                        st.rerun()
+        with action:
+            if st.button("Check claim", type="primary", key="check_this"):
+                if fixture:
+                    st.session_state.form_error = (
+                        "This screen is a recorded fixture. Remove ?fixture= from the address to run a check."
+                    )
+                else:
+                    _submit_check(mode, uploaded)
         if st.session_state.get("form_error"):
             st.caption(st.session_state.form_error)
-        st.caption("Examples fill the box. They do not run until you press Check this.")
-        with st.container(horizontal=True, gap="small"):
-            if mode == "Image":
-                if st.button("Schools closed", key="example_image_btn"):
-                    st.session_state.pending_fill = {"mode": "Image", "image": _schools_screenshot()}
-                    st.rerun()
-            elif mode == "Link":
-                if st.button("RBI home", key="example_link"):
-                    st.session_state.pending_fill = {"mode": "Link", "url": "https://www.rbi.org.in/"}
-                    st.rerun()
-            else:
-                for index, example in enumerate(_TEXT_EXAMPLES):
-                    if st.button(example["label"], key=f"example_{index}"):
-                        st.session_state.pending_fill = {"mode": "Text", "text": example["text"]}
-                        st.rerun()
     _show_error("check")
     if fixture == "pipeline":
         _show_replay()
+        _check_close()
         return
     if fixture:
         _show_fixture(fixture)
+        _check_close()
         return
     saved = st.session_state.get("check_view")
     if not saved:
+        _check_close()
         return
-    st.markdown(components.eyebrow("The 16 steps"), unsafe_allow_html=True)
-    if saved.get("mode") == "fallback":
-        st.caption(
-            "Per-step times were not available. Steps are filled from the final state, "
-            "and a clock is shown only where that state recorded one."
-        )
-    st.markdown(
-        components.stepper_html(saved.get("ran") or [], saved.get("state") or {}, settled=True),
-        unsafe_allow_html=True,
-    )
     if saved.get("status") == "interrupt":
         model = _interrupt_model(saved)
     else:
         model = components.view_model(saved.get("state") or {}, saved.get("result") or {})
     _render_card(model)
+    _check_close()
 
 
 def _submit_check(mode: str, uploaded) -> None:
@@ -1012,8 +1066,7 @@ def _evidence_count(row: dict) -> int | None:
 
 def _page_review() -> None:
     from app.review_desk import case_workspace
-    st.markdown(components.eyebrow("Human review"), unsafe_allow_html=True)
-    st.title("Evidence first. Decision second.")
+    st.markdown("<p class='card-title'>Review desk</p>", unsafe_allow_html=True)
     st.caption("Inspect the claim, resolve the gaps, and leave a decision others can trace.")
     actor = _require_reviewer()
     if not actor:
@@ -1094,8 +1147,7 @@ def _priority_by_run() -> dict:
 def _page_history() -> None:
     if not _require_reviewer():
         return
-    st.markdown(components.eyebrow("History"), unsafe_allow_html=True)
-    st.markdown(components.wordmark_html(huge=False), unsafe_allow_html=True)
+    st.markdown("<p class='card-title'>History</p>", unsafe_allow_html=True)
     st.caption("Finished runs, newest first.")
     _show_error("history")
     try:
@@ -1305,7 +1357,7 @@ def _history_charts(frame: pd.DataFrame, *, checkpoint_path=None) -> None:
             .mark_circle(size=90)
             .encode(
                 x=alt.X("when:T", title="When"),
-                y=alt.Y("Verdict:N", title="Verdict"),
+                y=alt.Y("Verdict:N", title=None),
                 color=alt.Color(
                     "Verdict:N",
                     scale=alt.Scale(domain=_VERDICT_RANGE, range=_VERDICT_COLORS),
@@ -1315,7 +1367,7 @@ def _history_charts(frame: pd.DataFrame, *, checkpoint_path=None) -> None:
             )
             .properties(height=220, title="Verdicts over time")
         )
-        st.altair_chart(_dark(over_time), width="stretch", theme=None)
+        st.altair_chart(_chart_theme(over_time), width="stretch", theme=None)
     mix = (
         alt.Chart(plotted)
         .mark_bar()
@@ -1330,65 +1382,93 @@ def _history_charts(frame: pd.DataFrame, *, checkpoint_path=None) -> None:
         )
         .properties(height=220, title="Verdict mix")
     )
-    st.altair_chart(_dark(mix), width="stretch", theme=None)
+    st.altair_chart(_chart_theme(mix), width="stretch", theme=None)
     priority = plotted[plotted["Priority"].astype(str).str.strip() != ""]
     if priority.empty:
         st.caption("Priority is not on the history row yet, so the priority mix stays empty until the audit list includes it.")
         return
     bars = (
         alt.Chart(priority)
-        .mark_bar(color="#E05A47")
+        .mark_bar(color="#0F766E")
         .encode(
             x=alt.X("count():Q", title="Runs"),
             y=alt.Y("Priority:N", title="", sort=["High", "Medium", "Low"]),
         )
         .properties(height=180, title="Priority mix")
     )
-    st.altair_chart(_dark(bars), width="stretch", theme=None)
+    st.altair_chart(_chart_theme(bars), width="stretch", theme=None)
 
 
 def _page_how() -> None:
     st.markdown(components.how_it_works_html(), unsafe_allow_html=True)
 
 
-# Keys become the st-key-nav_* classes theme.py paints as the old pill tabs.
+# Keys become the st-key-nav_* classes. Buttons, not <a href="?page=">:
+# Streamlit opens a markdown link in a new tab, and that tab is a new
+# session, so the result card disappears.
 _NAV = (
     ("check", "Check", "nav_check"),
-    ("review", "Review queue", "nav_review"),
     ("history", "History", "nav_history"),
+    ("review", "Review desk", "nav_review"),
     ("how", "How it works", "nav_how"),
 )
 
 
-def _chrome(fixture: str) -> None:
-    """Utility line plus the page tabs.
+def _brand_html() -> str:
+    """Logos and the title. A missing file is skipped, not an error.
 
-    The tabs are buttons, not <a href="?page=">. Streamlit opens a
-    markdown link in a new tab, and that tab is a new session, so the
-    result card disappears. A button writes ?page= on this session and
-    reruns. Setting only "page" leaves "fixture" in place when a
-    recorded card put it there. The first paint still reads ?page= from
-    the address, so a deep link such as ?page=history works before any
-    click. A fixture URL does not ask the queue for a badge count.
+    The bytes are inlined. Streamlit's static folder is not where these
+    files live, and a missing asset must not stop the page from painting.
+    """
+    assets = Path(__file__).resolve().parent / "assets"
+    logos = []
+    for name in ("iimb_logo.png", "csitm_logo.png"):
+        path = assets / name
+        if not path.is_file():
+            continue
+        encoded = base64.b64encode(path.read_bytes()).decode("ascii")
+        logos.append(f"<img class='hd-logo' alt='' src='data:image/png;base64,{encoded}'>")
+    if len(logos) == 2:
+        logos.insert(1, "<span class='hd-divider' aria-hidden='true'></span>")
+    return (
+        "<div class='hd-brand'>"
+        + "".join(logos)
+        + "<span class='hd-title'>Agentic AI System for Misinformation Detection</span>"
+        + "</div>"
+    )
+
+
+def _chrome(fixture: str) -> None:
+    """White bar: logos and title on the left, page links on the right.
+
+    A button writes ?page= on this session and reruns. Setting only
+    "page" leaves "fixture" in place when a recorded card put it there.
+    The first paint still reads ?page= from the address, so a deep link
+    such as ?page=history works before any click. A fixture URL does not
+    ask the queue for a badge count.
     """
     pending = 0 if fixture else _pending_count()
-    st.markdown(components.utility_html(), unsafe_allow_html=True)
     current = _page()
-    columns = st.columns(len(_NAV), gap="small")
-    for column, (page, label, key) in zip(columns, _NAV):
-        shown = components.review_nav_label(pending) if page == "review" else label
-        # Primary is the selected tab. theme.py maps that kind to .fl-tab.is-on.
-        kind = "primary" if page == current else "secondary"
-        with column:
-            if st.button(shown, key=key, type=kind, width="content"):
-                st.query_params["page"] = page
-                st.rerun()
+    with st.container(key="app_header"):
+        brand, nav = st.columns([1.5, 1], vertical_alignment="center", gap="small")
+        with brand:
+            st.markdown(_brand_html(), unsafe_allow_html=True)
+        with nav:
+            columns = st.columns(len(_NAV), gap="small")
+            for column, (page, label, key) in zip(columns, _NAV):
+                shown = components.review_nav_label(pending) if page == "review" else label
+                kind = "primary" if page == current else "secondary"
+                with column:
+                    if st.button(shown, key=key, type=kind, width="content"):
+                        st.query_params["page"] = page
+                        st.rerun()
 
 
 def main() -> None:
+    icon = Path(__file__).resolve().parent / "assets" / "iimb_logo.png"
     st.set_page_config(
         page_title="Agentic AI System for Misinformation Detection",
-        page_icon="✦",
+        page_icon=str(icon) if icon.is_file() else None,
         layout="wide",
         initial_sidebar_state="collapsed",
     )

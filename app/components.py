@@ -84,14 +84,17 @@ DOMAINS = (
     "Science & technology",
 )
 
+# Pill colours. White text sits on these. Unverifiable is grey and draws
+# no strength ring. The ring itself is teal, not the pill colour.
 _VERDICT_COLOR = {
-    "false": "#E05A47",
-    "misleading": "#E8A33D",
-    "true": "#3FB27F",
-    "unverifiable": "#7C8AA5",
-    "other": "#5B6475",
-    "withheld": "#5B6475",
+    "false": "#B42318",
+    "misleading": "#B54708",
+    "true": "#1E6B3A",
+    "unverifiable": "#6B7280",
+    "other": "#1F2328",
+    "withheld": "#1F2328",
 }
+_RING_COLOR = "#0F766E"
 
 # Codes the eval and the new card already use. Anything else is shown
 # with the underscores turned into words, so an unfamiliar code still
@@ -655,8 +658,8 @@ def review_nav_label(pending: int) -> str:
     except (TypeError, ValueError):
         count = 0
     if count > 0:
-        return f"Review queue :red-badge[{count}]"
-    return "Review queue"
+        return f"Review desk :red-badge[{count}]"
+    return "Review desk"
 
 
 def _evidence_anchor(ident: str) -> str:
@@ -904,12 +907,12 @@ def _ring(confidence, color: str) -> str:
     return (
         "<svg class='fl-ring' width='96' height='96' viewBox='0 0 96 96' role='img' "
         f"aria-label='{esc('evidence strength ' + label)}'>"
-        "<circle cx='48' cy='48' r='36' fill='none' stroke='#1E2A45' stroke-width='8'/>"
+        "<circle cx='48' cy='48' r='36' fill='none' stroke='#E6E3DD' stroke-width='8'/>"
         f"<circle cx='48' cy='48' r='36' fill='none' stroke='{esc(color)}' stroke-width='8' "
         f"stroke-linecap='round' stroke-dasharray='{dash:.2f} {gap:.2f}' "
         "transform='rotate(-90 48 48)'/>"
-        f"<text x='48' y='52' text-anchor='middle' fill='#F2F0EA' "
-        f"font-family='Barlow Condensed, Arial Narrow, sans-serif' font-size='18'>{esc(label)}</text>"
+        f"<text x='48' y='52' text-anchor='middle' fill='#1F2328' "
+        f"font-family='Inter, sans-serif' font-size='16' font-weight='600'>{esc(label)}</text>"
         "</svg>"
     )
 
@@ -938,11 +941,14 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
         reason = str(model.get("review_reason", "") or "").strip()
         reason_html = f"<p>{esc(reason)}</p>" if reason else ""
         bits.append(f"<div class='fl-band'>{esc(' · '.join(parts))}{reason_html}</div>")
-    elif str(model.get("review_status", "") or "").strip():
-        bits.append(
-            "<p class='fl-plain-reason'>Review status: "
-            f"{esc(model.get('review_status', ''))}</p>"
-        )
+    else:
+        # "none" is the stored empty state. Printing it reads as a reason.
+        status = str(model.get("review_status", "") or "").strip()
+        if status and status.casefold() not in {"none", "null"}:
+            bits.append(
+                "<p class='fl-plain-reason'>Review status: "
+                f"{esc(status)}</p>"
+            )
     if model.get("alert_pending_approval", False):
         bits.append("<p class='fl-alert-held'>Alert held until a reviewer approves</p>")
     priority = str(model.get("priority", "") or "").strip()
@@ -954,47 +960,41 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
         )
     claim = str(model.get("claim", "") or "").strip()
     claim_html = f"<p class='fl-claim'>{esc(claim)}</p>" if claim else ""
-    plain = str(model.get("unverifiable_plain", "") or "").strip()
     # The ring is evidence strength, and only for a verdict the evidence
-    # rule actually chose. Unverifiable has no strength to draw; the
-    # reason sentence stands where the ring would have been.
+    # rule actually chose. Unverifiable has no strength to draw. The
+    # gate sentence is not repeated here: the sufficiency expander has it.
     ring = ""
-    under = ""
-    if kind == "unverifiable":
-        if plain:
-            under = f"<p class='fl-plain-reason'>{esc(plain)}</p>"
-    elif not compact and kind in _RING_VERDICTS:
+    if kind != "unverifiable" and not compact and kind in _RING_VERDICTS:
         ring = (
             "<div class='fl-strength'>"
-            f"{_ring(model.get('confidence', None), color)}"
-            "<div class='fl-strength-label'>evidence strength</div>"
+            f"{_ring(model.get('confidence', None), _RING_COLOR)}"
+            "<div class='fl-strength-label'>Evidence strength</div>"
             "</div>"
         )
     caveat_html = _caveat_html(model.get("caveats"))
-    below = ""
-    if kind != "unverifiable" and plain:
-        below = f"<p class='fl-plain-reason'>{esc(plain)}</p>"
     # The long label does not fit the single-word hero size. Compact is
-    # the queue, where 2.6rem of that sentence would wrap off the row.
+    # the queue, where a wide sentence would wrap off the row.
     context = label == _OUT_OF_CONTEXT_LABEL
     word_class = "fl-verdict-word is-context" if context else "fl-verdict-word"
     if compact and context:
-        size = "font-size: 1.65rem;"
+        size = "font-size: 0.95rem;"
     elif compact:
-        size = "font-size: 2.6rem;"
+        size = "font-size: 1.15rem;"
     else:
         size = ""
+    # Pill uses the verdict colour as its fill and white as the word,
+    # so a False and a True are told apart without a navy field.
     bits.append(
         "<div class='fl-verdict-row'>"
-        f"<div><h2 class='{word_class}' style='color: {esc(color)}; {size}'>{esc(label)}</h2>"
-        f"{chip}{caveat_html}{under}</div>"
+        "<div class='fl-verdict-main'>"
+        f"<h2 class='{word_class}' style='background: {esc(color)}; color: #FFFFFF; {size}'>{esc(label)}</h2>"
+        f"{claim_html}"
+        f"{warning_html(model)}"
+        f"{chip}{caveat_html}"
+        "</div>"
         f"{ring}"
         "</div>"
     )
-    # Directly under the verdict word, before the claim. True and Other
-    # get an empty string, so the band and the details are not on that card.
-    bits.append(warning_html(model))
-    bits.append(f"{claim_html}{below}")
     return "".join(bits)
 
 
@@ -1297,55 +1297,52 @@ def evidence_html(
             prepared.append(norm)
     if not prepared:
         return "<p class='fl-muted'>No evidence rows match these filters.</p>"
-    groups: dict[str, list] = {}
-    order = []
-    for row in prepared:
-        key = row.get("group_id") or "ungrouped"
-        if key not in groups:
-            order.append(key)
-            groups[key] = []
-        groups[key].append(row)
     bits = []
-    for key in order:
-        bits.append(f"<div class='fl-group'>Independent group · {esc(key)}</div>")
-        for row in groups[key]:
-            stance = row.get("stance") or "other"
-            bar = stance if stance in {"supports", "refutes", "neutral"} else "other"
-            tier_label, tier_css = _tier_badge(row.get("tier"))
-            when = row.get("date") or "date unknown"
-            host = row.get("netloc") or "unknown source"
-            ident = row.get("id") or ""
-            hot_class = " is-hot" if hot and ident == hot else ""
-            detail = ""
-            if ident and ident in core:
-                detail = "<span class='fl-detail-tag'>confirms a detail, not the main claim</span>"
-            passage = row.get("passage") or ""
-            quote = row.get("quote") or ""
+    for row in prepared:
+        stance = str(row.get("stance") or "").strip().lower()
+        stance_label = {"supports": "Supports", "refutes": "Refutes", "neutral": "Neutral"}.get(
+            stance, "Neutral"
+        )
+        stance_class = stance if stance in {"supports", "refutes", "neutral"} else "neutral"
+        _tier_short, tier_css = _tier_badge(row.get("tier"))
+        try:
+            tier_num = int(row.get("tier"))
+        except (TypeError, ValueError):
+            tier_num = 4
+        if tier_num < 1 or tier_num > 4:
+            tier_num = 4
+        host = row.get("netloc") or "unknown source"
+        ident = row.get("id") or ""
+        hot_class = " is-hot" if hot and ident == hot else ""
+        detail = ""
+        if ident and ident in core:
+            detail = "<span class='fl-detail-tag'>Confirms a detail, not the main claim</span>"
+        passage = row.get("passage") or ""
+        quote = row.get("quote") or ""
+        # The row shows the quote. A passage that is not that quote is
+        # still escaped into the HTML, so a tag in the passage cannot run.
+        if quote and passage and quote not in passage:
+            quote_html = f"“{esc(quote)}”<div class='fl-passage'>{esc(passage)}</div>"
+        else:
             body = passage or quote
             marked = _mark_quote(body, quote) if body else ""
-            open_attr = " open" if hot_class else ""
-            passage_block = ""
-            if marked:
-                passage_block = (
-                    f"<details{open_attr}><summary>Passage</summary>"
-                    f"<div class='fl-passage'>{marked}</div></details>"
-                )
-            anchor_id = _evidence_anchor(ident)
-            bits.append(
-                f"<article class='fl-ev{hot_class}' id='{esc(anchor_id)}'>"
-                f"<div class='fl-bar {bar}'></div>"
-                "<div class='fl-ev-body'>"
-                "<div class='fl-ev-top'>"
-                f"<strong>{esc(ident)}</strong> "
-                f"{anchor(row.get('url'), host)}"
-                f"<span class='fl-tier {tier_css}'>{esc(tier_label)}</span>"
-                f"<span class='fl-muted'>{esc(stance or 'unstated')}</span>"
-                f"<span class='fl-muted'>{esc(when)}</span>"
-                f"{detail}"
-                "</div>"
-                f"{passage_block}"
-                "</div></article>"
-            )
+            quote_html = f"“{marked}”" if marked else ""
+        anchor_id = _evidence_anchor(ident)
+        group = row.get("group_id") or ""
+        bits.append(
+            f"<article class='fl-ev{hot_class}' id='{esc(anchor_id)}'>"
+            "<div class='fl-ev-body'>"
+            "<div class='fl-ev-top'>"
+            f"<span class='fl-ev-id'>{esc(ident)}</span>"
+            f"<strong class='fl-host'>{anchor(row.get('url'), host)}</strong>"
+            f"<span class='fl-tier {tier_css}'>Tier {tier_num}</span>"
+            f"<span class='fl-stance {stance_class}'>{esc(stance_label)}</span>"
+            f"<span class='fl-group-id'>{esc(group)}</span>"
+            f"{detail}"
+            "</div>"
+            f"<p class='fl-quote'>{quote_html}</p>"
+            "</div></article>"
+        )
     return "".join(bits)
 
 
@@ -1373,10 +1370,12 @@ def warning_html(model: dict) -> str:
     )
     reasons = [str(item).strip() for item in (warning.get("reasons") or []) if str(item or "").strip()][:3]
     if reasons:
-        bits.append("<ul class='fl-warn-reasons'>")
+        # Chips, not a bullet list. The same sentences, easier to scan
+        # beside the warning-level chip.
+        bits.append("<div class='fl-warn-chips'>")
         for reason in reasons:
-            bits.append(f"<li>{esc(reason)}</li>")
-        bits.append("</ul>")
+            bits.append(f"<span class='fl-chip is-amber'>{esc(reason)}</span>")
+        bits.append("</div>")
     details = suspicious_html(model)
     if details:
         bits.append("<details class='fl-warn-more'><summary>See the warning signs</summary>")
@@ -1443,11 +1442,13 @@ def suspicious_html(model: dict) -> str:
     return "".join(bits)
 
 
-def warning_signs_html(model: dict) -> str:
+def warning_signs_html(model: dict, *, heading: bool = True) -> str:
     """The chip row. Hidden entirely for True and Other.
 
     "Fake or vague authority" is dropped unless a vague phrase is in
     the message. The stored list on the card is not rewritten.
+    heading is the old eyebrow. The verdict card passes False so the
+    chips sit under the claim without a second title.
     """
     from misinfo_agent.warning_level import displayed_flags, show_warning
 
@@ -1455,7 +1456,10 @@ def warning_signs_html(model: dict) -> str:
     if not show_warning(model.get("verdict")):
         return ""
     flags = displayed_flags(model.get("red_flags") or [], model)
-    return eyebrow("Warning signs") + flags_html(flags)
+    body = flags_html(flags)
+    if not heading:
+        return body
+    return eyebrow("Warning signs") + body
 
 
 def queue_case_label(row: dict, level: str = "") -> str:
