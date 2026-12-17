@@ -649,16 +649,15 @@ def review_nav_label(pending: int) -> str:
     The page draws this with st.button, not an <a href="?page=review">.
     Streamlit opens a markdown link in a new tab, and a new tab is a new
     session, so the check the reader just ran would vanish. A button label
-    cannot hold a <span class='fl-badge'>. :red-badge is a span the theme
-    paints with the same colours as that badge, including the inverse
-    colours on the selected tab.
+    cannot hold a <span>. :primary-badge is a span the theme paints teal
+    and keeps inside the button, so the count cannot cover the next tab.
     """
     try:
         count = int(pending)
     except (TypeError, ValueError):
         count = 0
     if count > 0:
-        return f"Review desk :red-badge[{count}]"
+        return f"Review desk :primary-badge[{count}]"
     return "Review desk"
 
 
@@ -797,61 +796,251 @@ def _elapsed_maps(ran) -> tuple[dict, dict]:
     return totals, counts
 
 
-def stepper_html(ran=None, state=None, *, settled: bool = False, replay: bool = False) -> str:
-    """The 16 boxes. A node that has not finished is waiting, running, or skipped.
+# The live row. Sixteen boxes, six stages. Search and the reading of
+# passages are both box 7: the graph finishes them together, and the
+# page reveals them one after another so each can be seen.
+FLOW = (
+    {"title": "Read the forward", "boxes": "1–4"},
+    {"title": "Past fact-checks", "boxes": "5–6"},
+    {"title": "Search sources", "boxes": "7"},
+    {"title": "Read the evidence", "boxes": "7"},
+    {"title": "Rules check", "boxes": "9"},
+    {"title": "Verdict", "boxes": "8, 10–16"},
+)
 
-    Elapsed seconds come from the caller. This function does not sleep
-    and does not invent a duration. None means the step finished and
-    nobody timed it, which is what the fallback path has to say.
-    Two boxes that share a node show that node's clock on each of them:
-    the graph ran once, and both boxes are that run.
+
+def _ran_nodes(ran) -> set[str]:
+    found = set()
+    for item in ran or []:
+        if isinstance(item, (list, tuple)) and item:
+            found.add(str(item[0]))
+        elif isinstance(item, str):
+            found.add(item)
+    return found
+
+
+def _search_not_needed(state: dict) -> bool:
+    """Stages 3–5 stay grey when memory already answered, or nothing is checkable.
+
+    reuse_prior is a repeat rumour. A greeting never had a search to run.
+    Either way the later stages are not a failure.
+    """
+    if state.get("checkable", True) is False:
+        return True
+    return str(state.get("route") or "") == "reuse_prior"
+
+
+def _stage_done(index: int, nodes: set[str], state: dict) -> bool:
+    """Whether that stage's boxes have finished. Display only."""
+    if index == 0:
+        return "extract" in nodes or "ingest" in nodes and bool(state.get("claim") or state.get("text"))
+    if index == 1:
+        return "prior_match" in nodes or "memory" in nodes and bool(state.get("route") or state.get("match_type"))
+    if index in (2, 3):
+        return "investigate" in nodes or bool(state.get("evidence") or state.get("investigate_stats"))
+    if index == 4:
+        return "gate" in nodes or bool(state.get("gate"))
+    return bool(
+        state.get("verdict")
+        or "assess" in nodes
+        or "output" in nodes
+        or "decide" in nodes
+    )
+
+
+def flow_target(ran, state) -> int:
+    """The furthest stage the row may show. 0 is Read the forward.
+
+    Skipped search stages still count, so a repeat rumour walks through
+    the grey steps instead of jumping to the verdict.
     """
     state = state if isinstance(state, dict) else {}
-    totals, counts = _elapsed_maps(ran)
-    ran_nodes = set(counts)
-    replay_class = " is-replay" if replay else ""
-    bits = ["<div class='fl-stepper" + replay_class + "'>"]
+    nodes = _ran_nodes(ran)
+    skipped = _search_not_needed(state)
+    past_done = _stage_done(1, nodes, state) or state.get("checkable", True) is False
+    last = 0
+    for index in range(6):
+        if index in (2, 3, 4) and skipped and past_done:
+            last = index
+            continue
+        if _stage_done(index, nodes, state):
+            last = index
+            continue
+        return index
+    return last
+
+
+def _n_text(value, one: str, many: str) -> str:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        number = 0
+    word = one if number == 1 else many
+    return f"{number} {word}"
+
+
+def _group_sides(state: dict) -> tuple[list[str], list[str], dict]:
+    """Refute groups, support groups, and the tier list for each group.
+
+    A group that both supports and refutes is on neither side. That is
+    the same refusal the gate uses, so the one-line result cannot claim
+    a vote the rules threw out.
+    """
+    groups: dict[str, dict] = {}
+    for row in state.get("evidence") or []:
+        if not isinstance(row, dict):
+            continue
+        key = str(row.get("group_id") or row.get("netloc") or "ungrouped")
+        slot = groups.setdefault(key, {"stances": set(), "tiers": []})
+        stance = str(row.get("stance") or "").strip().lower()
+        if stance:
+            slot["stances"].add(stance)
+        try:
+            slot["tiers"].append(int(row.get("tier")))
+        except (TypeError, ValueError):
+            continue
+    refute, support = [], []
+    for key, slot in groups.items():
+        sides = slot["stances"] & {"supports", "refutes"}
+        if len(sides) != 1:
+            continue
+        (refute if "refutes" in sides else support).append(key)
+    return refute, support, groups
+
+
+def _tier12(keys: list[str], groups: dict) -> int:
+    count = 0
+    for key in keys:
+        if any(tier in (1, 2) for tier in groups[key]["tiers"]):
+            count += 1
+    return count
+
+
+def _stage_detail(index: int, state: dict, status: str) -> str:
+    """The one line under a finished circle. Empty while the stage is still running."""
+    if status == "skip":
+        return "Not needed"
+    if status != "done":
+        return ""
+    state = state if isinstance(state, dict) else {}
+    if index == 0:
+        if state.get("checkable", True) is False:
+            return "Nothing to check"
+        return "Claim written" if str(state.get("claim") or "").strip() else "Read"
+    if index == 1:
+        kind = str(state.get("match_type") or "").strip().lower()
+        if kind == "exact" or str(state.get("route") or "") == "reuse_prior":
+            return "Exact past fact-check"
+        if kind == "similar":
+            return "Similar past check"
+        return "No past match"
+    stats = state.get("investigate_stats") if isinstance(state.get("investigate_stats"), dict) else {}
+    if index == 2:
+        searches = stats.get("searches")
+        if searches is None:
+            searches = len(stats.get("queries") or [])
+        return _n_text(searches, "search", "searches")
+    if index == 3:
+        passages = stats.get("n_passages")
+        if passages is None:
+            passages = len(state.get("evidence") or [])
+        refute, support, groups = _group_sides(state)
+        group_count = len(refute) + len(support)
+        if not group_count:
+            group_count = len({
+                str(row.get("group_id") or row.get("netloc") or "ungrouped")
+                for row in (state.get("evidence") or [])
+                if isinstance(row, dict)
+            })
+        return f"{_n_text(passages, 'passage', 'passages')}, {_n_text(group_count, 'group', 'groups')}"
+    if index == 4:
+        refute, support, groups = _group_sides(state)
+        if len(refute) >= len(support) and refute:
+            return f"{_n_text(len(refute), 'group refutes', 'groups refute')}, {_tier12(refute, groups)} tier 1-2"
+        if support:
+            return f"{_n_text(len(support), 'group supports', 'groups support')}, {_tier12(support, groups)} tier 1-2"
+        return "Not enough to decide"
+    verdict = str(state.get("verdict") or "").strip()
+    return verdict or "Verdict"
+
+
+def _flow_statuses(ran, state, reveal: int) -> list[str]:
+    """done, current, wait, or skip. Nothing past reveal is painted as finished.
+
+    reveal is how far the page is willing to show. A fast cache hit would
+    otherwise mark every stage done in one paint.
+    """
+    state = state if isinstance(state, dict) else {}
+    nodes = _ran_nodes(ran)
+    skipped = _search_not_needed(state)
+    past_done = _stage_done(1, nodes, state) or state.get("checkable", True) is False
+    statuses = []
+    current_used = False
+    for index in range(6):
+        if index > reveal:
+            statuses.append("wait")
+            continue
+        if index in (2, 3, 4) and skipped and past_done:
+            statuses.append("skip")
+            continue
+        # Box 7 finishes search and reading together. Hold the reading
+        # stage on the pulse until the page is allowed to reveal it.
+        if index == 3 and _stage_done(3, nodes, state) and reveal < 3:
+            statuses.append("current" if reveal == 2 else "wait")
+            current_used = current_used or reveal == 2
+            continue
+        if _stage_done(index, nodes, state):
+            statuses.append("done")
+            continue
+        if not current_used:
+            statuses.append("current")
+            current_used = True
+        else:
+            statuses.append("wait")
+    return statuses
+
+
+def stepper_html(ran=None, state=None, *, settled: bool = False, replay: bool = False, reveal: int | None = None, strip: bool = False) -> str:
+    """Six stages in one row. The 16 boxes are mapped onto them, not listed.
+
+    reveal caps how far a fast run is allowed to look finished. settled
+    opens the whole row. strip is the compact line left above the verdict
+    once the run is over. This function does not sleep.
+    """
+    state = state if isinstance(state, dict) else {}
+    if reveal is None:
+        reveal = 5 if settled or replay else flow_target(ran, state)
+    try:
+        reveal = max(0, min(5, int(reveal)))
+    except (TypeError, ValueError):
+        reveal = 0
+    statuses = _flow_statuses(ran, state, reveal)
+    kind = "fl-flow-live is-strip" if strip else "fl-flow-live"
+    if replay:
+        kind += " is-replay"
+    bits = [f"<div class='{kind}'>"]
+    if strip:
+        bits.append("<p class='fl-decided-label'>How this was decided</p>")
     if replay:
         bits.append("<p class='fl-replay'>replay</p>")
-    running_assigned = settled or replay
-    glow_index = 0
-    last_group = None
-    for step in STEPS:
-        node = step["node"]
-        if step["group"] != last_group:
-            last_group = step["group"]
-            bits.append(f"<div class='fl-step-group'>{esc(step['group'])}</div>")
-        reason = None if node in ran_nodes else _skip_reason(node, state)
-        if node in ran_nodes:
-            status = "is-done"
-        elif reason and (settled or state.get("route") or state.get("checkable", True) is False or state.get("decision")):
-            status = "is-skipped"
-        elif not running_assigned:
-            status = "is-running"
-            running_assigned = True
+    bits.append("<div class='fl-flow-row'>")
+    for index, stage in enumerate(FLOW):
+        status = statuses[index]
+        detail = _stage_detail(index, state, status)
+        if status == "done":
+            mark = "✓"
+        elif status == "current":
+            mark = ""
         else:
-            status = "is-wait"
-            if settled and reason is None:
-                reason = "not reached on this run"
-                status = "is-skipped"
-        style = ""
-        if replay and status == "is-done":
-            style = f" style='--i: {glow_index}'"
-            glow_index += 1
-        clock = _clock(totals.get(node)) if status == "is-done" else ""
-        visits = counts.get(node, 0)
-        if visits > 1 and clock:
-            clock = f"{clock} ×{visits}"
-        mark = "<span class='fl-dot-done'></span>" if status == "is-done" else ""
+            mark = ""
         bits.append(
-            f"<div class='fl-step {status}'{style}>"
-            f"<span class='fl-step-box'>{esc(step['box'])}</span>"
-            f"<span class='fl-step-title'>{mark}{esc(step['title'])}</span>"
-            f"<span class='fl-step-time'>{esc(clock)}</span>"
-            + (f"<span class='fl-step-reason'>{esc(reason)}</span>" if reason else "")
+            f"<div class='fl-flow-stage is-{status}'>"
+            f"<span class='fl-node' aria-hidden='true'>{mark}</span>"
+            f"<span class='fl-flow-name'>{esc(stage['title'])}</span>"
+            + (f"<span class='fl-flow-detail'>{esc(detail)}</span>" if detail else "<span class='fl-flow-detail'></span>")
             + "</div>"
         )
-    bits.append("</div>")
+    bits.append("</div></div>")
     return "".join(bits)
 
 
@@ -951,13 +1140,8 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
             )
     if model.get("alert_pending_approval", False):
         bits.append("<p class='fl-alert-held'>Alert held until a reviewer approves</p>")
-    priority = str(model.get("priority", "") or "").strip()
+    # Priority stays on the review desk. The verdict card does not repeat it.
     chip = ""
-    if priority:
-        chip = (
-            f"<div class='fl-priority {esc(priority.casefold())}'>"
-            f"{esc(priority)} priority</div>"
-        )
     claim = str(model.get("claim", "") or "").strip()
     claim_html = f"<p class='fl-claim'>{esc(claim)}</p>" if claim else ""
     # The ring is evidence strength, and only for a verdict the evidence
@@ -1346,14 +1530,115 @@ def evidence_html(
     return "".join(bits)
 
 
-def warning_html(model: dict) -> str:
-    """The band under the verdict. Empty for True, Other, and a missing band.
+# One chip, one sentence. The card never asks a model for this wording.
+# "Uses miracle or absolute claim" and "Miracle or absolute claim" are
+# the same sign, so the second one is not printed.
+_SIGN_SENTENCE = {
+    "urgency": "Pushes you to act or forward before you can check.",
+    "call to forward": "Asks you to forward it to everyone.",
+    "miracle or absolute claim": "Promises a simple fix for a serious problem.",
+    "borrowed or vague authority": "Uses a big name to sound official.",
+    "free money or guaranteed returns": "Promises easy money.",
+    "payment request or suspicious link": "Asks you to pay or click a link.",
+    "fear or outrage": "Tries to scare or anger you into sharing.",
+    "sensational style": "Uses dramatic wording or capitals to grab attention.",
+}
+_SIGN_ALIAS = {
+    "urgency": "urgency",
+    "call to forward": "call to forward",
+    "miracle or absolute claim": "miracle or absolute claim",
+    "fake or vague authority": "borrowed or vague authority",
+    "borrowed or vague authority": "borrowed or vague authority",
+    "free money or guaranteed returns": "free money or guaranteed returns",
+    "request for personal data or payment": "payment request or suspicious link",
+    "suspicious link or contact": "payment request or suspicious link",
+    "payment request or suspicious link": "payment request or suspicious link",
+    "fear or outrage": "fear or outrage",
+    "sensational style": "sensational style",
+    "unverifiable source": "borrowed or vague authority",
+}
 
-    One pill, up to three reasons, then an expander for the spans, the
-    storyline, two fact-check links, and the photo tip. The footer says
-    this is not the verdict. Every interpolated string is escaped.
+
+def _sign_key(label: str) -> str:
+    """The dictionary key for a flag or a 'Uses …' reason. Empty if it is not a sign."""
+    text = " ".join(str(label or "").strip().casefold().split())
+    if text.startswith("uses "):
+        text = text[5:].strip()
+    # "Uses urgency and sensational style" names two signs.
+    if " and " in text:
+        return ""
+    return _SIGN_ALIAS.get(text, "")
+
+
+def _sign_keys(model: dict) -> list[str]:
+    """Distinct signs, first occurrence wins. Family reasons are not signs."""
+    from misinfo_agent.warning_level import displayed_flags
+
+    model = model or {}
+    found: list[str] = []
+
+    def add(label: str) -> None:
+        raw = " ".join(str(label or "").strip().casefold().split())
+        if raw.startswith("uses "):
+            raw = raw[5:].strip()
+        parts = [part.strip() for part in raw.split(" and ")] if " and " in raw else [raw]
+        for part in parts:
+            key = _SIGN_ALIAS.get(part, "")
+            if key and key not in found:
+                found.append(key)
+
+    for flag in displayed_flags(model.get("red_flags") or model.get("warning_signs") or [], model):
+        add(flag)
+    warning = model.get("warning") if isinstance(model.get("warning"), dict) else {}
+    for reason in warning.get("reasons") or []:
+        text = str(reason or "")
+        if "fact-checked" in text.casefold() or "storyline" in text.casefold() or "photo" in text.casefold():
+            continue
+        add(text)
+    block = model.get("suspicious") if isinstance(model.get("suspicious"), dict) else {}
+    for row in block.get("warning_signs") or []:
+        if isinstance(row, dict):
+            add(row.get("label") or "")
+    return found
+
+
+def _family_line(model: dict) -> str:
+    """The storyline sentence already on the card, or nothing.
+
+    A family uses storyline_line. A similar or exact fact-check with no
+    family still has its 'fact-checked as false by …' reason. No family
+    and no similar match hides the tile.
     """
-    from misinfo_agent.warning_level import WARNING_FOOTER, show_warning
+    from misinfo_agent.warning_level import storyline_line
+
+    block = model.get("suspicious") if isinstance(model.get("suspicious"), dict) else {}
+    family = block.get("family") if isinstance(block.get("family"), dict) else None
+    if family is None:
+        patterns = model.get("patterns") if isinstance(model.get("patterns"), dict) else {}
+        family = patterns.get("family") if isinstance(patterns.get("family"), dict) else None
+    line = storyline_line(family) if family else ""
+    if line:
+        return line
+    warning = model.get("warning") if isinstance(model.get("warning"), dict) else {}
+    for reason in warning.get("reasons") or []:
+        text = str(reason or "").strip()
+        folded = text.casefold()
+        if "fact-checked" in folded or "storyline" in folded:
+            return text
+    kind = str(model.get("match_type") or "").strip().lower()
+    if kind in {"exact", "similar"} and str(model.get("seen_claim") or "").strip():
+        return str(model.get("seen_claim")).strip()
+    return ""
+
+
+def warning_html(model: dict) -> str:
+    """Rumour pattern under the claim. Empty for True, Other, and a missing band.
+
+    Three tiles: the storyline, the warning signs with one fixed sentence,
+    and the warning level with a three-step meter. The priority chip and
+    the 'this is not the verdict' line are not on this card.
+    """
+    from misinfo_agent.warning_level import show_warning
 
     model = model or {}
     if not show_warning(model.get("verdict")):
@@ -1364,25 +1649,101 @@ def warning_html(model: dict) -> str:
     level = str(warning.get("level") or "").strip()
     if level.casefold() not in {"high", "medium", "low"}:
         return ""
-    bits = ["<section class='fl-warn'>"]
-    bits.append(
-        f"<span class='fl-warn-pill {esc(level.casefold())}'>Warning level: {esc(level)}</span>"
+    tiles = []
+    family = _family_line(model)
+    if family:
+        extra = _family_extra_html(model)
+        tiles.append(
+            "<article class='fl-tile'>"
+            "<p class='fl-tile-k'>Rumour family</p>"
+            f"<p class='fl-tile-body'>{esc(family)}</p>"
+            f"{extra}"
+            "</article>"
+        )
+    signs = _sign_keys(model)
+    quotes = _sign_quotes(model)
+    if signs or quotes:
+        chips = "".join(
+            f"<span class='fl-chip is-amber'>{esc(key[:1].upper() + key[1:])}</span>"
+            for key in signs
+        )
+        sentence = _SIGN_SENTENCE.get(signs[0], "") if signs else ""
+        sentence_html = f"<p class='fl-tile-body'>{esc(sentence)}</p>" if sentence else ""
+        quote_html = "".join(f"<p class='fl-sign-quote'>“{esc(text)}”</p>" for text in quotes)
+        tiles.append(
+            "<article class='fl-tile'>"
+            "<p class='fl-tile-k'>What it portrays</p>"
+            f"<div class='fl-warn-chips'>{chips}</div>"
+            f"{sentence_html}{quote_html}"
+            "</article>"
+        )
+    filled = {"low": 1, "medium": 2, "high": 3}[level.casefold()]
+    bars = "".join(
+        f"<span class='fl-meter-step{' is-on' if step < filled else ''}'></span>"
+        for step in range(3)
     )
-    reasons = [str(item).strip() for item in (warning.get("reasons") or []) if str(item or "").strip()][:3]
-    if reasons:
-        # Chips, not a bullet list. The same sentences, easier to scan
-        # beside the warning-level chip.
-        bits.append("<div class='fl-warn-chips'>")
-        for reason in reasons:
-            bits.append(f"<span class='fl-chip is-amber'>{esc(reason)}</span>")
-        bits.append("</div>")
-    details = suspicious_html(model)
-    if details:
-        bits.append("<details class='fl-warn-more'><summary>See the warning signs</summary>")
-        bits.append(details)
-        bits.append("</details>")
-    bits.append(f"<p class='fl-warn-foot'>{esc(WARNING_FOOTER)}</p>")
-    bits.append("</section>")
+    photo = ""
+    block = model.get("suspicious") if isinstance(model.get("suspicious"), dict) else {}
+    tip = str(block.get("photo_tip") or "").strip()
+    if tip:
+        photo = f"<p class='fl-tile-body'>{esc(tip)}</p>"
+    tiles.append(
+        "<article class='fl-tile fl-tile-level'>"
+        "<p class='fl-tile-k'>Warning level</p>"
+        f"<span class='fl-warn-pill {esc(level.casefold())}'>Warning level: {esc(level)}</span>"
+        f"<div class='fl-meter' aria-hidden='true'>{bars}</div>"
+        f"{photo}"
+        "</article>"
+    )
+    return (
+        "<section class='fl-pattern'>"
+        "<p class='fl-tile-k fl-pattern-title'>Rumour pattern</p>"
+        f"<div class='fl-tiles'>{''.join(tiles)}</div>"
+        "</section>"
+    )
+
+
+def _sign_quotes(model: dict) -> list[str]:
+    """Highlighted words from the message. The label is not repeated as a quote."""
+    block = model.get("suspicious") if isinstance(model.get("suspicious"), dict) else {}
+    quotes = []
+    for row in block.get("warning_signs") or []:
+        if not isinstance(row, dict):
+            continue
+        text = str(row.get("text") or "").strip()
+        if text and text not in quotes:
+            quotes.append(text)
+    return quotes[:4]
+
+
+def _family_extra_html(model: dict) -> str:
+    """The trick share and two fact-check links, when a family recorded them.
+
+    true_version is not printed. It would read as the verdict.
+    """
+    block = model.get("suspicious") if isinstance(model.get("suspicious"), dict) else {}
+    family = block.get("family") if isinstance(block.get("family"), dict) else None
+    if not family:
+        return ""
+    bits = []
+    trick = str(family.get("manipulation_type") or "").strip()
+    if trick:
+        share = family.get("share")
+        try:
+            pct = float(share) * 100.0
+            share_text = str(int(round(pct))) if abs(pct - round(pct)) < 0.05 else f"{pct:.1f}"
+            bits.append(f"<p class='fl-muted'>Past cases were mostly {esc(trick)} ({esc(share_text)}%)</p>")
+        except (TypeError, ValueError):
+            bits.append(f"<p class='fl-muted'>Past cases were mostly {esc(trick)}</p>")
+    examples = [row for row in (family.get("examples") or []) if isinstance(row, dict)][:2]
+    if examples:
+        bits.append("<ul class='fl-family-links'>")
+        for row in examples:
+            site = str(row.get("site") or "").strip() or "Fact-check"
+            date = str(row.get("date") or "").strip()
+            label = f"{site}, {date}" if date else site
+            bits.append(f"<li>{anchor(row.get('url'), label)}</li>")
+        bits.append("</ul>")
     return "".join(bits)
 
 
@@ -1462,6 +1823,28 @@ def warning_signs_html(model: dict, *, heading: bool = True) -> str:
     return eyebrow("Warning signs") + body
 
 
+def queue_card_html(row: dict, *, age: str = "") -> str:
+    """One waiting case. Verdict, priority, age, and the claim. Not a decision."""
+    row = row if isinstance(row, dict) else {}
+    label, kind = _verdict_kind(row.get("verdict") or row.get("provisional_verdict"), row.get("gate", ""), "")
+    color = _VERDICT_COLOR.get(kind, _VERDICT_COLOR["other"])
+    priority = str(row.get("priority") or "").strip()
+    claim = str(row.get("claim") or "").strip()
+    priority_html = (
+        f"<span class='rq-priority'>{esc(priority)}</span>" if priority else ""
+    )
+    age_html = f"<span class='rq-age'>{esc(age)}</span>" if age else ""
+    return (
+        "<div class='rq-card'>"
+        "<div class='rq-top'>"
+        f"<span class='rq-verdict' style='background:{esc(color)}'>{esc(label)}</span>"
+        f"{priority_html}{age_html}"
+        "</div>"
+        f"<p class='rq-claim'>{esc(claim)}</p>"
+        "</div>"
+    )
+
+
 def queue_case_label(row: dict, level: str = "") -> str:
     """The review selector row. The band sits between priority and the claim.
 
@@ -1485,11 +1868,8 @@ def flags_html(flags) -> str:
         if text:
             chips.append(f"<span class='fl-chip flag'>{esc(text)}</span>")
     if not chips:
-        return "<p class='fl-muted'>No warning signs recorded. Warning signs don't decide whether a claim is true.</p>"
-    return (
-        "<div class='fl-flags'>" + "".join(chips) + "</div>"
-        "<p class='fl-muted'>Warning signs don't decide whether a claim is true.</p>"
-    )
+        return ""
+    return "<div class='fl-flags'>" + "".join(chips) + "</div>"
 
 
 _MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
@@ -2095,46 +2475,86 @@ def card_html(model: dict, *, cite_href=None, highlight: str = "") -> str:
             highlight=highlight,
             core_detail_only_ids=model.get("core_detail_only_ids") or [],
         ),
-        warning_signs_html(model),
         correction_html(model),
     ))
 
 
 def how_it_works_html() -> str:
-    """Sixteen boxes and the honest scores. The principle is the sentence the system is built on."""
+    """The five-stage map and the counts already written in the questionnaire.
+
+    52,099 fact-checks and 15 checkers are section A. 910 storylines and
+    396 tight families are the pattern layer the page is asked to name.
+    The three result cards are the gate-replay table in section D of
+    docs/questionnaire_numbers.md. No other score is invented here.
+    """
+    stages = (
+        ("Read", "Turn a forward, a link, or a photo and caption into one claim."),
+        ("Remember", "Look through 52,099 past fact-checks from 15 Indian fact-checkers."),
+        ("Search", "Look for pages that support the claim or refute it. A repeat rumour skips this."),
+        ("Weigh", "Read the passages and group sources that are not independent of each other."),
+        ("Decide", "Fixed rules pick False, Misleading, True, or Unverifiable."),
+    )
     bits = [
-        "<p class='fl-eyebrow'>— How it works</p>",
-        "<p class='fl-principle'>The model reads and writes. Evidence and rules decide.</p>",
-        "<div class='fl-flow'>",
+        "<section class='hiw'>",
+        "<h2 class='hiw-title'>How it works</h2>",
+        "<p class='hiw-intro'>The model reads and writes. Evidence and rules decide. "
+        "When two independent credible sources cannot be found, the result is Unverifiable.</p>",
+        "<div class='hiw-pipe'>",
     ]
-    for index, (number, group, title, body) in enumerate(BOXES):
+    for index, (title, body) in enumerate(stages):
         if index:
-            bits.append("<div class='fl-arrow' aria-hidden='true'>↓</div>")
+            bits.append("<div class='hiw-arrow' aria-hidden='true'>→</div>")
         bits.append(
-            "<article class='fl-flow-card'>"
-            f"<div class='fl-flow-kicker'>{esc(group)} · box {esc(number)}</div>"
-            f"<h3 class='fl-flow-title'>{esc(title)}</h3>"
-            f"<p class='fl-muted'>{esc(body)}</p>"
+            "<article class='hiw-card'>"
+            f"<h3>{esc(title)}</h3>"
+            f"<p>{esc(body)}</p>"
             "</article>"
         )
     bits.append("</div>")
-    bits.append("<p class='fl-eyebrow'>— What the tests actually showed</p>")
-    recycled = f"{STATS['recycled_hit']}/{STATS['recycled_n']}"
+    bits.append("<div class='hiw-panels'>")
     bits.append(
-        "<article class='fl-honest'>"
-        "<h3 class='fl-flow-title'>Recycled rumours</h3>"
-        f"<p>{esc(recycled)} caught when the fact-check was already in memory. "
-        "Median about 3 seconds, and no web search. "
-        "That is the easy case: the debunk is something the archive already holds.</p>"
+        "<article class='hiw-panel'>"
+        "<h3>Rules decide, not the AI</h3>"
+        "<p>The model writes the explanation and the correction. It does not pick the verdict. "
+        "The gate counts independent groups. A group that both supports and refutes counts on neither side. "
+        "One source is not enough.</p>"
         "</article>"
-        "<article class='fl-honest'>"
-        "<h3 class='fl-flow-title'>New rumours, fact-check sites blocked</h3>"
-        f"<p>On {esc(STATS['sample_n'])} claims, with fact-check sites blocked and the source article hidden, "
-        f"the system was right on {esc(STATS['blocked_system'])}. "
-        f"Gemini alone, with no sources in front of it, was right on {esc(STATS['blocked_gemini'])}. "
-        f"McNemar p={esc(STATS['mcnemar_p'])}. That difference is not significant.</p>"
+        "<article class='hiw-panel'>"
+        "<h3>Trust tiers</h3>"
+        "<p><strong>T1</strong> Government and the office the claim names. rbi.org.in, pib.gov.in, who.int.</p>"
+        "<p><strong>T2</strong> A newsroom with a corrections desk. thehindu.com, reuters.com, bbc.com.</p>"
+        "<p><strong>T3</strong> A real organisation that is not that newsroom. An encyclopedia, a hospital, a smaller paper.</p>"
+        "<p><strong>T4</strong> A blog, or a host that has not been checked.</p>"
+        "</article>"
+        "<article class='hiw-panel'>"
+        "<h3>Rumour families</h3>"
+        "<p><strong>910</strong> storylines in the archive. <strong>396</strong> are tight enough to treat as one story. "
+        "A tight match says the wording has been fact-checked before. It is not itself the verdict.</p>"
         "</article>"
     )
+    bits.append("</div>")
+    bits.append("<div class='hiw-stats'>")
+    for figure, label in (
+        ("10 of 14", "50-claim replay, 3-class correct"),
+        ("12 of 13", "16 established facts, 3-class correct"),
+        ("22 of 27", "Combined, 3-class correct"),
+    ):
+        bits.append(
+            "<article class='hiw-stat'>"
+            f"<p class='hiw-figure'>{esc(figure)}</p>"
+            f"<p>{esc(label)}</p>"
+            "</article>"
+        )
+    bits.append("</div>")
+    # The sentence under the three cards. It is the questionnaire's own
+    # definition of the table, including the 2-class reading of that table.
+    bits.append(
+        "<p class='hiw-line'>Accuracy is correct decided claims over decided claims. "
+        "A decided claim has verdict False, Misleading, or True and needs_human false. "
+        "The 2-class score treats False and Misleading as not-true and leaves True as True: "
+        "13 of 14, 13 of 13, and 26 of 27. Gate replay on the stored threads. No new search.</p>"
+    )
+    bits.append("</section>")
     return "".join(bits)
 
 

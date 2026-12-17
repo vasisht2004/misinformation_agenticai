@@ -236,7 +236,7 @@ def test_suspicious_section_escapes_and_speaks_as_a_rumour():
     html = components.warning_html(card["result"])
     assert "Warning level: Medium" in html
     assert "Why this looks suspicious" not in html
-    assert "See the warning signs" in html
+    assert "What it portrays" in html
     assert "<script>" not in html
     assert "&lt;script&gt;" in html
     assert "Tom &amp; Jerry" in html
@@ -245,7 +245,8 @@ def test_suspicious_section_escapes_and_speaks_as_a_rumour():
     assert "Past cases were mostly Out of context (50%)" in html
     assert 'target="_blank"' in html
     assert PHOTO_TIP in html
-    assert SUSPICIOUS_FOOTER in html
+    assert SUSPICIOUS_FOOTER not in html
+    assert "This is not the verdict." not in html
     assert "not shown as fact" not in html
     empty = components.suspicious_html({})
     assert empty == ""

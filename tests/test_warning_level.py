@@ -168,7 +168,7 @@ def test_named_authority_is_not_a_sign_and_a_vague_phrase_is(tmp_path):
     )["result"]
     assert "Fake or vague authority" in shown["warning_signs"]
     shown_html = components.card_html(components.view_model(shown))
-    assert "Fake or vague authority" in shown_html
+    assert "Borrowed or vague authority" in shown_html
     assert "doctors say" in shown_html.casefold()
     # The score ignores the stored label when no phrase is present.
     assert score({"red_flags": ["Fake or vague authority"], "text": "RBI announced it."})["points"] == 0
@@ -213,7 +213,7 @@ def test_keyword_family_shows_the_closest_claim():
     assert "Recurring rumour like:" in html
     assert "RBI will ban the ₹2000 note next week" in html
     assert "rbi bans note" not in html
-    assert "See the warning signs" in html
+    assert "Rumour family" in html
     assert 'target="_blank"' in html
     named = storyline_line({**family, "name_source": "gemini", "name": "Currency withdrawal rumour"})
     assert named.startswith("Recurring rumour: 'Currency withdrawal rumour'")
