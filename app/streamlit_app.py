@@ -899,10 +899,6 @@ def _check_settings() -> None:
 
 
 def _check_close() -> None:
-    st.markdown(
-        "<p class='site-foot'>Verdicts come from fixed rules over cited sources.</p>",
-        unsafe_allow_html=True,
-    )
     _check_settings()
 
 

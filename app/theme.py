@@ -56,15 +56,21 @@ h1, h2, h3, .hd-title, .fl-claim, .card-title {{
 }}
 a {{ color: #0F766E; }}
 
-/* Header. A white bar wider than the centred column, with a 1px rule. */
+/* Header. The white bar is the full window. The padding pulls the logos
+   and the nav back onto the same column as the rest of the page.
+   Streamlit's block is only the centred column, and a plain width does
+   not escape it. */
 .st-key-app_header {{
-  width: 100vw;
-  position: relative;
-  left: 50%;
-  margin-left: -50vw;
+  position: relative !important;
+  left: 0 !important;
+  width: 100vw !important;
+  max-width: none !important;
+  margin-left: calc(50% - 50vw) !important;
+  margin-right: calc(50% - 50vw) !important;
+  padding: 8px calc(50vw - 50%) 6px !important;
+  box-sizing: border-box !important;
   background: #FFFFFF;
   border-bottom: 1px solid #E6E3DD;
-  padding: 8px 0 6px;
   margin-bottom: 1.1rem;
 }}
 .hd-brand {{
