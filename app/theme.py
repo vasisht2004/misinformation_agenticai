@@ -778,6 +778,20 @@ button[data-testid="stBaseButton-secondary"] {{
 """
 
 
+def example_selected_css(key: str) -> str:
+    """Teal border for the example chip whose text is still in the box.
+
+    The grey rule on every chip uses !important. This selector has to
+    name that chip and the button, or the grey border stays.
+    """
+    return (
+        ".st-key-examples .st-key-"
+        + key
+        + " div[data-testid='stButton'] > button "
+        + "{ border: 2px solid #0F766E !important; }"
+    )
+
+
 def inject() -> None:
     """Paint the theme. Called after set_page_config and before any widget.
 
