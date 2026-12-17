@@ -625,3 +625,46 @@ def test_short_english_aadhaar_sentences_stay_in_scope(tmp_path, monkeypatch):
     code, hinglish, reason = _language("Berlin weather stays cold today")
     assert code == "de"
     assert reason == "out of scope (not English)"
+
+
+def test_submitted_url_is_reread_from_cache_when_offline(monkeypatch, tmp_path):
+    """A pasted link is an article download. Cache-only must not open it again."""
+    import misinfo_agent.ingest as ingest_mod
+
+    html = (FIXTURES / "article.html").read_bytes()
+    calls = []
+
+    def http(url):
+        calls.append(url)
+        return _Response(200, {"Content-Type": "text/html; charset=utf-8"}, html)
+
+    monkeypatch.setattr(fetch, "_http_get", http)
+    monkeypatch.setattr(ingest_mod, "_html_cache_dir", lambda: tmp_path / "html")
+    _public_dns(monkeypatch)
+    url = "https://www.example.com/news/cached-article"
+    first = ingest(url, input_type="url", db_path=tmp_path / "a.db")
+    assert calls
+    calls.clear()
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    second = ingest(url, input_type="url", db_path=tmp_path / "b.db")
+    assert calls == []
+    assert second["headline"] == first["headline"]
+    assert second["text"] == first["text"]
+
+
+def test_cache_only_miss_does_not_open_the_submitted_url(monkeypatch, tmp_path):
+    import misinfo_agent.ingest as ingest_mod
+
+    def http(url):
+        raise AssertionError(url)
+
+    monkeypatch.setattr(fetch, "_http_get", http)
+    monkeypatch.setattr(ingest_mod, "_html_cache_dir", lambda: tmp_path / "html")
+    monkeypatch.setenv("SEARCH_CACHE_ONLY", "1")
+    out = ingest(
+        "https://example.com/not-in-the-cache",
+        input_type="url",
+        db_path=tmp_path / "c.db",
+    )
+    assert out["checkable_hint"] is False
+    assert out["checkable_reason"] == "could not fetch the page"

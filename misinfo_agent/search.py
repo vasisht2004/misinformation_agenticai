@@ -665,8 +665,9 @@ def cache_only_enabled() -> bool:
     """True when SEARCH_CACHE_ONLY says a miss must not call Tavily.
 
     The eval sets this so a re-run can replay cached searches. A miss is
-    an empty result, not a billed call. Page fetches are a different
-    budget and are not gated here.
+    an empty result, not a billed call. The same flag tells fetch.py not
+    to open an article URL: a page that is not already in the page cache
+    is skipped.
     """
     raw = os.environ.get("SEARCH_CACHE_ONLY", "")
     return raw.strip().lower() in {"1", "true", "yes", "on"}

@@ -1097,15 +1097,63 @@ def _strip_tracking(url: str) -> str:
     return canonical_url(url) or url.strip()
 
 
+def _html_cache_dir() -> Path:
+    """Saved HTML of a URL the person pasted.
+
+    Search hits already have a page cache. The submitted link does not:
+    ingest used to open it on every run, including a cache-only demo.
+    The file is the decoded article, so a second run reads the same
+    string the first run cleaned.
+    """
+    return config.DATA_DIR / "cache" / "ingest_html"
+
+
+def _html_cache_path(url: str) -> Path:
+    digest = hashlib.sha256(url.encode("utf-8")).hexdigest()
+    return _html_cache_dir() / f"{digest}.html"
+
+
+def _read_html_cache(url: str) -> str | None:
+    path = _html_cache_path(url)
+    if not path.is_file():
+        return None
+    try:
+        return path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+
+
+def _write_html_cache(url: str, html: str) -> None:
+    path = _html_cache_path(url)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(html, encoding="utf-8")
+    temporary.replace(path)
+
+
 def _fetch_html(url: str) -> str:
     """Download through fetch.py. That module owns SSRF checks and the deadline.
 
     There is no second HTTP client here. A private address, a redirect
     onto one, a slow body, and an oversized body all fail inside
     _download before this function sees any bytes.
-    """
-    from misinfo_agent.fetch import FetchError, _charset, _download
 
+    A live fetch is remembered. Cache-only mode reads that file and does
+    not open the URL. A miss is a failed fetch, not a socket: the demo
+    rerun has to stay offline. A live run still downloads, so a changed
+    page is what the next cache stores.
+    """
+    from misinfo_agent.fetch import FetchError, _charset, _download, _note_fresh_fetch
+    from misinfo_agent.search import cache_only_enabled
+
+    if cache_only_enabled():
+        cached = _read_html_cache(url)
+        if cached is None:
+            raise FetchError("not cached")
+        return cached
+    # Counted with the other article downloads. A cache hit above is not
+    # one of these: the bytes were already on disk.
+    _note_fresh_fetch(url)
     # final is the URL after redirects. raw_text stays the URL the
     # person pasted, so a hop does not replace what they submitted.
     _final, payload, ctype = _download(url)
@@ -1114,9 +1162,11 @@ def _fetch_html(url: str) -> str:
         raise FetchError("non-HTML")
     charset = _charset(ctype) or "utf-8"
     try:
-        return payload.decode(charset, errors="replace")
+        html = payload.decode(charset, errors="replace")
     except LookupError:
-        return payload.decode("utf-8", errors="replace")
+        html = payload.decode("utf-8", errors="replace")
+    _write_html_cache(url, html)
+    return html
 
 
 def _is_social(url: str) -> bool:
