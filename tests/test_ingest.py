@@ -337,7 +337,9 @@ def test_article_url_uses_fixture_and_strips_tracking(monkeypatch, tmp_path):
         input_type="url",
         db_path=db,
     )
-    assert seen == ["https://example.com/news/rbi-notes?id=99"]
+    # www stays. The apex of some hosts has no address, so the download
+    # uses the host that was pasted. Tracking parameters still go.
+    assert seen == ["https://www.example.com/news/rbi-notes?id=99"]
     assert out["headline"] == "BREAKING: RBI says old notes stay valid"
     assert out["article_date"] == "2024-03-15"
     assert "legal tender" in out["body"]

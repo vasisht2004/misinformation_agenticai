@@ -2,6 +2,8 @@
 
 import socket
 
+import pytest
+
 import misinfo_agent.config as config
 import misinfo_agent.fetch as fetch
 from misinfo_agent.fetch import fetch_page
@@ -63,6 +65,42 @@ def test_ssrf_blocks_private_addresses_and_other_schemes(monkeypatch):
         assert page.failure_reason == "blocked-IP"
         assert page.text == "tavily snippet about the claim"
     assert calls == []
+
+
+def test_public_gov_in_host_passes_and_local_ranges_stay_refused(monkeypatch):
+    """A public address is fetched. Loopback, private, link-local and localhost are not."""
+    calls = []
+
+    def http(url):
+        calls.append(url)
+        return _Response(200, {"Content-Type": "text/html; charset=utf-8"}, _HTML.encode())
+
+    def getaddrinfo(host, port, *args, **kwargs):
+        # The test names the host. A public .gov.in name gets a public
+        # address; localhost gets the loopback it really has.
+        if host == "localhost":
+            ip = "127.0.0.1"
+        elif host == "www.example.gov.in":
+            ip = "104.18.9.132"
+        else:
+            raise AssertionError(host)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port or 80))]
+
+    monkeypatch.setattr(fetch.socket, "getaddrinfo", getaddrinfo)
+    monkeypatch.setattr(fetch, "_http_get", http)
+    final, _body, _ctype = fetch._download("https://www.example.gov.in/Chandrayaan3.html")
+    assert calls == ["https://www.example.gov.in/Chandrayaan3.html"]
+    assert final == "https://www.example.gov.in/Chandrayaan3.html"
+    for url in (
+        "http://127.0.0.1/secret",
+        "http://10.0.0.5/secret",
+        "http://169.254.169.254/latest/meta-data",
+        "http://localhost/secret",
+    ):
+        with pytest.raises(fetch.FetchError) as caught:
+            fetch._refuse_unless_public(url)
+        assert caught.value.reason == "blocked-IP"
+    assert calls == ["https://www.example.gov.in/Chandrayaan3.html"]
 
 
 def test_ssrf_does_not_follow_a_redirect_to_a_private_address(monkeypatch):

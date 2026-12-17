@@ -1087,14 +1087,17 @@ def _ingest_url(raw: str, *, db_path: Path | str | None) -> dict:
 
 
 def _strip_tracking(url: str) -> str:
-    """The same canonical form box 7 uses, so one article is one string.
+    """The address to open. Tracking and the fragment are not the page.
 
-    Host case, a leading www, the fragment, and utm_* / fbclid / gclid
-    do not make a second page. Defined once, in investigate.canonical_url.
+    The host is kept as pasted, including a leading www. canonical_url
+    drops that prefix when it builds a cache key, because the two names
+    are one article. The download cannot do the same. isro.gov.in has
+    no address record, so rewriting www.isro.gov.in to the apex makes
+    the lookup fail before any byte is read.
     """
     from misinfo_agent.investigate import canonical_url
 
-    return canonical_url(url) or url.strip()
+    return canonical_url(url, strip_www=False) or url.strip()
 
 
 def _html_cache_dir() -> Path:

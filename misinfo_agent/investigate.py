@@ -2700,13 +2700,18 @@ def _reserved_keys(found: dict[str, dict]) -> set[str]:
     return reserved
 
 
-def canonical_url(url: str) -> str:
+def canonical_url(url: str, *, strip_www: bool = True) -> str:
     """One page, one string.
 
-    Lowercase host, no leading www, no fragment, no trailing slash, and no
-    utm_*, fbclid or gclid. Remaining query parameters are sorted so
-    ?b=1&a=2 and ?a=2&b=1 are the same page. The path keeps its case:
-    paths can be case-sensitive, hosts cannot.
+    Lowercase host, no fragment, no trailing slash, and no utm_*, fbclid
+    or gclid. Remaining query parameters are sorted so ?b=1&a=2 and
+    ?a=2&b=1 are the same page. The path keeps its case: paths can be
+    case-sensitive, hosts cannot.
+
+    strip_www is on for a cache key and for "is this the same article".
+    www.example.com and example.com are one page there. A download passes
+    strip_www=False. The pasted host is the one that has to resolve:
+    isro.gov.in has no A or AAAA record, and www.isro.gov.in does.
     """
     raw = (url or "").strip()
     if not raw:
@@ -2714,7 +2719,7 @@ def canonical_url(url: str) -> str:
     if "://" not in raw:
         raw = "https://" + raw
     parts = urlsplit(raw)
-    host = site_host(raw)
+    host = site_host(raw, strip_www=strip_www)
     if not host:
         return ""
     scheme = (parts.scheme or "https").lower()

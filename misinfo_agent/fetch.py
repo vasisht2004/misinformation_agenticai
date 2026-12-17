@@ -835,6 +835,10 @@ def _refuse_unless_public(url: str, lookup_timeout: float | None = None) -> None
         raise FetchError("blocked-IP")
     port = parts.port or (443 if parts.scheme == "https" else 80)
     addresses = _addresses(host, port, timeout=lookup_timeout)
+    # No address is not a private range. The name still cannot be opened:
+    # connecting without a lookup would let a later resolver pick an
+    # address this check never saw. The label stays blocked-IP so a
+    # missing name and a private address take the same closed path.
     if not addresses:
         raise FetchError("blocked-IP")
     for ip in addresses:
@@ -881,16 +885,17 @@ def _is_public(ip: str) -> bool:
         addr = ipaddress.ip_address(ip)
     except ValueError:
         return False
-    # is_private covers 10/8 and the other RFC1918 ranges. is_link_local
-    # covers 169.254.0.0/16, including the cloud metadata address.
-    # is_reserved covers ranges that are not routable on the public internet.
+    # Only these five. A public address, including a CDN in front of a
+    # .gov.in site, is allowed. is_private is RFC1918 (10/8, 172.16/12,
+    # 192.168/16) plus shared space. is_link_local is 169.254/16,
+    # including the cloud metadata address. is_reserved is the ranges
+    # IANA has not given out for ordinary traffic.
     return not (
         addr.is_private
         or addr.is_loopback
         or addr.is_link_local
-        or addr.is_reserved
         or addr.is_multicast
-        or addr.is_unspecified
+        or addr.is_reserved
     )
 
 

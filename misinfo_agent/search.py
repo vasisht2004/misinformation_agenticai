@@ -283,12 +283,14 @@ def clear_fake_search() -> None:
     _FAKE = None
 
 
-def site_host(url: str) -> str:
-    """Lowercase host without a leading www.
+def site_host(url: str, *, strip_www: bool = True) -> str:
+    """Lowercase host. A leading www is dropped unless the caller keeps it.
 
     Fact-check blocking and URL canonicalisation have to agree on what
     'the same site' means. www.boomlive.in and boomlive.in are one
     publication in the archive; the stored list is the bare host.
+    A download is the exception. Some apex names have no address of
+    their own, so the fetch must keep the host that was pasted.
     """
     raw = (url or "").strip()
     if not raw:
@@ -296,7 +298,7 @@ def site_host(url: str) -> str:
     if "://" not in raw:
         raw = "https://" + raw
     host = (urlsplit(raw).hostname or "").lower()
-    if host.startswith("www."):
+    if strip_www and host.startswith("www."):
         host = host[4:]
     return host
 
