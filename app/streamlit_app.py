@@ -421,6 +421,7 @@ def _init_state() -> None:
     st.session_state.setdefault("error_page", "check")
     st.session_state.setdefault("form_error", None)
     st.session_state.setdefault("example_image", None)
+    st.session_state.setdefault("selected_example", None)
     st.session_state.setdefault("demo_cache_only", True)
     st.session_state.setdefault("record_submissions", False)
     st.session_state.setdefault("input_mode", "Text")
@@ -457,14 +458,89 @@ def _apply_example() -> None:
         st.session_state.link_url = pending["url"]
 
 
-def _queue_example(mode: str, example: dict) -> None:
-    """Fill the form, then replay the pinned run instead of the pipeline.
+def _examples_for(mode: str) -> tuple:
+    if mode == "Image":
+        return PHOTO
+    if mode == "Link":
+        return LINK
+    return TEXT
+
+
+def _flat(text: str) -> str:
+    """The words, with one space between them.
+
+    A leading space, a blank line, or a double space is not a different
+    claim. A changed word still is.
+    """
+    return " ".join(str(text or "").split())
+
+
+def _example_unchanged(mode: str, example: dict, *, text: str, url: str, image, caption: str) -> bool:
+    """True when the box still holds this example, with nothing typed over it.
+
+    Spaces and line breaks are ignored. A different photo, or a rewritten
+    caption, is an edit. The pinned run is only for the stored example.
+    """
+    if mode == "Text":
+        return _flat(text) == _flat(example.get("input") or "")
+    if mode == "Link":
+        return _flat(url) == _flat(example.get("input") or "")
+    if _flat(caption) != _flat(example.get("input") or ""):
+        return False
+    if not isinstance(image, (bytes, bytearray)) or not example.get("image"):
+        return False
+    try:
+        pinned = photo_path(example["image"]).read_bytes()
+    except OSError:
+        return False
+    return bytes(image) == pinned
+
+
+def _pinned_example(mode: str, *, text: str, url: str, image, caption: str) -> dict | None:
+    """The example whose stored run should play, or None if the box was edited."""
+    for example in _examples_for(mode):
+        if _example_unchanged(mode, example, text=text, url=url, image=image, caption=caption):
+            if str(example.get("thread_id") or "").strip():
+                return example
+    return None
+
+
+def _sync_selected_example() -> None:
+    """Drop the teal border once the box no longer matches the chip.
+
+    The card below is left alone. A new check is what replaces it.
+    """
+    picked = st.session_state.get("selected_example")
+    if not isinstance(picked, dict):
+        return
+    mode = str(picked.get("mode") or "")
+    try:
+        index = int(picked.get("index"))
+    except (TypeError, ValueError):
+        st.session_state.selected_example = None
+        return
+    rows = _examples_for(mode)
+    if index < 0 or index >= len(rows):
+        st.session_state.selected_example = None
+        return
+    image = st.session_state.get("example_image")
+    if not _example_unchanged(
+        mode,
+        rows[index],
+        text=st.session_state.get("claim_text") or "",
+        url=st.session_state.get("link_url") or "",
+        image=image,
+        caption=st.session_state.get("caption_text") or "",
+    ):
+        st.session_state.selected_example = None
+
+
+def _queue_example(mode: str, example: dict, index: int = 0) -> None:
+    """Put the example in the box. Do not start a check.
 
     The photo bytes come from data/examples/photos/, which is not in git.
     A missing file is a caption on the form, not a crash of the page.
-    The stored thread still plays: the verdict is already in the checkpoint,
-    and the picture is only the preview. A claim typed into the box and
-    sent with Check claim does not call this.
+    The verdict already on screen stays until Check claim or Enter.
     """
     if mode == "Image":
         path = photo_path(example["image"])
@@ -476,28 +552,21 @@ def _queue_example(mode: str, example: dict) -> None:
                 "mode": "Image",
                 "caption": example["input"],
             }
-        else:
-            st.session_state.form_error = None
-            st.session_state.pending_fill = {
-                "mode": "Image",
-                "image": payload,
-                "caption": example["input"],
-            }
+            st.session_state.selected_example = None
+            return
+        st.session_state.form_error = None
+        st.session_state.pending_fill = {
+            "mode": "Image",
+            "image": payload,
+            "caption": example["input"],
+        }
     else:
         st.session_state.form_error = None
         if mode == "Link":
             st.session_state.pending_fill = {"mode": "Link", "url": example["input"]}
         else:
             st.session_state.pending_fill = {"mode": "Text", "text": example["input"]}
-    thread_id = str(example.get("thread_id") or "").strip()
-    if not thread_id:
-        return
-    _start_job({
-        "page": "check",
-        "action": "replay",
-        "thread_id": thread_id,
-        "mode": mode,
-    })
+    st.session_state.selected_example = {"mode": mode, "index": index}
 
 
 def _start_job(job: dict) -> None:
@@ -974,6 +1043,7 @@ def _check_close() -> None:
 
 def _page_check(fixture: str) -> None:
     _apply_example()
+    _sync_selected_example()
     with st.container(border=True):
         shown = st.segmented_control(
             "Input",
@@ -1000,33 +1070,56 @@ def _page_check(fixture: str) -> None:
             )
             if uploaded is not None and not preview:
                 st.image(uploaded.getvalue(), width=420)
-        field, action = st.columns([5, 1], vertical_alignment="bottom")
-        with field:
-            if mode == "Text":
-                st.text_area(
-                    "Message",
-                    key="claim_text",
-                    height=68,
-                    placeholder="Paste a claim or a WhatsApp forward",
-                    label_visibility="collapsed",
-                )
-            elif mode == "Link":
-                st.text_input("Link", key="link_url", placeholder="https://", label_visibility="collapsed")
-            else:
-                st.text_input("Caption (optional)", key="caption_text", placeholder="Add a caption if the image needs one")
-        with action:
-            if st.button("Check claim", type="primary", key="check_this"):
-                if fixture:
-                    st.session_state.form_error = (
-                        "This screen is a recorded fixture. Remove ?fixture= from the address to run a check."
+        # A form is what makes Enter submit. The text box is multi-line,
+        # and Streamlit only submits that on Ctrl or Cmd+Enter. Plain
+        # Enter and Shift+Enter stay a new line. The link and the caption
+        # are one line, so Enter there submits.
+        hint = "Ctrl+Enter to check" if mode == "Text" else "Press Enter to check"
+        with st.form("check_form", border=False, enter_to_submit=True):
+            field, action = st.columns([5, 1], vertical_alignment="bottom")
+            with field:
+                if mode == "Text":
+                    st.text_area(
+                        "Message",
+                        key="claim_text",
+                        height=68,
+                        placeholder="Paste a claim or a WhatsApp forward",
+                        label_visibility="collapsed",
                     )
+                elif mode == "Link":
+                    st.text_input("Link", key="link_url", placeholder="https://", label_visibility="collapsed")
                 else:
-                    _submit_check(mode, uploaded)
-        rows = PHOTO if mode == "Image" else LINK if mode == "Link" else TEXT
+                    st.text_input(
+                        "Caption (optional)",
+                        key="caption_text",
+                        placeholder="Add a caption if the image needs one",
+                    )
+            with action:
+                submitted = st.form_submit_button("Check claim", type="primary", key="check_this")
+            st.caption(hint)
+        if submitted:
+            if fixture:
+                st.session_state.form_error = (
+                    "This screen is a recorded fixture. Remove ?fixture= from the address to run a check."
+                )
+            else:
+                _submit_check(mode, uploaded)
+        rows = _examples_for(mode)
+        picked = st.session_state.get("selected_example")
+        if isinstance(picked, dict) and picked.get("mode") == mode:
+            try:
+                chosen = int(picked.get("index"))
+            except (TypeError, ValueError):
+                chosen = -1
+            if 0 <= chosen < len(rows):
+                st.markdown(
+                    "<style>" + theme.example_selected_css(f"example_{mode}_{chosen}") + "</style>",
+                    unsafe_allow_html=True,
+                )
         with st.container(horizontal=True, gap="small", key="examples"):
             for index, example in enumerate(rows):
                 if st.button(example["title"], key=f"example_{mode}_{index}"):
-                    _queue_example(mode, example)
+                    _queue_example(mode, example, index)
                     st.rerun()
         if st.session_state.get("form_error"):
             st.caption(st.session_state.form_error)
@@ -1053,15 +1146,18 @@ def _page_check(fixture: str) -> None:
 
 def _submit_check(mode: str, uploaded) -> None:
     problem = None
+    raw_text = st.session_state.get("claim_text") or ""
+    raw_url = st.session_state.get("link_url") or ""
+    caption = st.session_state.get("caption_text") or ""
     text = ""
     url = ""
     image = None
     if mode == "Text":
-        text = (st.session_state.get("claim_text") or "").strip()
+        text = raw_text.strip()
         if not text:
             problem = "Paste a message first."
     elif mode == "Link":
-        url = _normalize_url(st.session_state.get("link_url") or "")
+        url = _normalize_url(raw_url)
         if url is None:
             problem = "That doesn't look like a link."
     else:
@@ -1077,13 +1173,25 @@ def _submit_check(mode: str, uploaded) -> None:
         st.session_state.form_error = problem
         return
     st.session_state.form_error = None
+    # The pinned run is the same example. Extra spaces and line breaks
+    # still count as that example. A changed word runs the pipeline.
+    # The replay itself is unchanged.
+    pinned = _pinned_example(mode, text=raw_text, url=raw_url, image=image, caption=caption)
+    if pinned is not None:
+        _start_job({
+            "page": "check",
+            "action": "replay",
+            "thread_id": pinned["thread_id"],
+            "mode": mode,
+        })
+        return
     _start_job({
         "page": "check",
         "action": "check",
         "mode": mode,
         "text": text,
         "url": url or "",
-        "caption": st.session_state.get("caption_text") or "",
+        "caption": caption,
         "image": image,
     })
 

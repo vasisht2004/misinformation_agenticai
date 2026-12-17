@@ -125,7 +125,7 @@ def test_replay_reads_the_stored_verdict_and_not_a_new_one(tmp_path):
 
 
 def test_typed_claim_still_starts_a_pipeline_job():
-    """Check claim is a real run. The example button is the only replay."""
+    """A sentence that is not an example still runs the pipeline."""
     from streamlit.testing.v1 import AppTest
 
     script = """
