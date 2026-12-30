@@ -561,7 +561,9 @@ def view_model(state: dict | None = None, result: dict | None = None) -> dict:
         "claim": _pick(result, state, "claim", "") or "",
         "verdict": verdict,
         "confidence": _pick(result, state, "confidence", None),
-        "priority": _pick(result, state, "priority", "") or "",
+        # The card stores "" when it has no level, so an empty card value
+        # falls back to the state before the card gives up on priority.
+        "priority": _pick(result, state, "priority", "") or state.get("priority", "") or "",
         "explanation": explanation,
         "evidence": evidence,
         "red_flags": [str(flag) for flag in flags if str(flag or "").strip()],
@@ -1140,8 +1142,10 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
             )
     if model.get("alert_pending_approval", False):
         bits.append("<p class='fl-alert-held'>Alert held until a reviewer approves</p>")
-    # Priority stays on the review desk. The verdict card does not repeat it.
-    chip = ""
+    # Priority sits under the verdict, above the claim. The Warning
+    # level badge uses the same three words for a different score, so
+    # the two are kept in separate parts of the card.
+    chip = priority_html(model)
     claim = str(model.get("claim", "") or "").strip()
     claim_html = f"<p class='fl-claim'>{esc(claim)}</p>" if claim else ""
     # The ring is evidence strength, and only for a verdict the evidence
@@ -1172,14 +1176,45 @@ def verdict_html(model: dict, *, compact: bool = False) -> str:
         "<div class='fl-verdict-row'>"
         "<div class='fl-verdict-main'>"
         f"<h2 class='{word_class}' style='background: {esc(color)}; color: #FFFFFF; {size}'>{esc(label)}</h2>"
+        f"{chip}"
         f"{claim_html}"
+        # The fraud alert goes above the pattern tiles because it is the
+        # one line a reader may need to act on straight away.
+        f"{fraud_alert_html(model)}"
         f"{warning_html(model)}"
-        f"{chip}{caveat_html}"
+        f"{caveat_html}"
         "</div>"
         f"{ring}"
         "</div>"
     )
     return "".join(bits)
+
+
+_PRIORITY_LEVELS = {"high": "High", "medium": "Medium", "low": "Low"}
+
+
+def priority_html(model: dict) -> str:
+    """Box 11's priority for a False, Misleading, or Unverifiable card.
+
+    True and Other never alert, so a level there would only add noise.
+    A run that failed before box 11 has no stored level. Nothing is
+    drawn then, because a guessed level would look like a computed one.
+    Only the three known words are printed, so no stored text reaches
+    the page through this badge.
+    """
+    from misinfo_agent.warning_level import show_warning
+
+    model = model or {}
+    # Same three verdicts as the warning band, matched without regard
+    # to case because _verdict_kind also accepts any casing.
+    if not show_warning(str(model.get("verdict") or "").strip().capitalize()):
+        return ""
+    level = _PRIORITY_LEVELS.get(str(model.get("priority") or "").strip().casefold(), "")
+    if not level:
+        return ""
+    # Its own row: Streamlit wraps the verdict heading in a block, so a
+    # badge meant to sit beside it would wrap anyway.
+    return f"<div class='fl-priority-row'><span class='fl-priority'>{esc(f'Priority: {level}')}</span></div>"
 
 
 def _caveat_html(caveats) -> str:
@@ -1631,12 +1666,51 @@ def _family_line(model: dict) -> str:
     return ""
 
 
+# Fixed wording. 1930 is India's national cyber fraud helpline and
+# cybercrime.gov.in is the government reporting portal.
+FRAUD_ALERT_TEXT = (
+    "This looks like a scam. Do not pay or share details. "
+    "If you lost money, call 1930 or report at cybercrime.gov.in."
+)
+
+# The scam signs, as _sign_keys names them. _SIGN_ALIAS folds the three
+# existing red flags into these two: "Free money or guaranteed returns"
+# (easy money), "Request for personal data or payment" (OTP, KYC, bank
+# details, a fee), and "Suspicious link or contact". Reusing those signs
+# means the box and the chips below it always read the same evidence.
+_FRAUD_SIGNS = frozenset({"free money or guaranteed returns", "payment request or suspicious link"})
+
+
+def fraud_alert_html(model: dict) -> str:
+    """The fraud alert box, or nothing.
+
+    Display only. It is worked out here, after the run has finished, and
+    reads the model without writing to it, so it cannot move the verdict.
+    Working it out at draw time also covers runs stored before this box
+    existed, including the pinned demo examples.
+
+    Only True hides it: evidence confirmed that claim, so calling it a
+    scam would contradict the verdict. Other keeps it, because a bare
+    request such as "share your OTP" can have no checkable claim while
+    extract still records the scam sign.
+    """
+    model = model or {}
+    if str(model.get("verdict") or "").strip().casefold() == "true":
+        return ""
+    # Not gated on the warning band. A run that failed before box 6 has
+    # no band, and its scam signs are still worth acting on.
+    if not _FRAUD_SIGNS.intersection(_sign_keys(model)):
+        return ""
+    return f"<div class='fl-fraud' role='note'>{esc(FRAUD_ALERT_TEXT)}</div>"
+
+
 def warning_html(model: dict) -> str:
     """Rumour pattern under the claim. Empty for True, Other, and a missing band.
 
     Three tiles: the storyline, the warning signs with one fixed sentence,
-    and the warning level with a three-step meter. The priority chip and
-    the 'this is not the verdict' line are not on this card.
+    and the warning level with a three-step meter. Priority is drawn
+    under the verdict by priority_html, outside these tiles. The
+    'this is not the verdict' line is not on this card.
     """
     from misinfo_agent.warning_level import show_warning
 

@@ -232,15 +232,31 @@ a {{ color: #0F766E; }}
   color: #1F2328;
   margin: 0.15rem 0 0.85rem;
 }}
+/* Square corners and a grey outline, so priority does not look like
+   the round amber Warning level pill. */
+.fl-priority-row {{ margin: 0.6rem 0 0.75rem; }}
 .fl-priority {{
   display: inline-block;
-  margin: 0.35rem 0.4rem 0 0;
-  border-radius: 999px;
-  padding: 0.15rem 0.65rem;
-  border: 1px solid #E6E3DD;
-  background: #F7F6F3;
+  border-radius: 6px;
+  padding: 0.3rem 0.7rem;
+  border: 1px solid #8C959F;
+  background: #FFFFFF;
   color: #1F2328;
-  font-size: 0.82rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  white-space: nowrap;
+}}
+/* Red, to stand apart from the amber pattern tiles under it. */
+.fl-fraud {{
+  background: #FEF3F2;
+  color: #912018;
+  border: 1px solid #FDA29B;
+  border-left: 5px solid #B42318;
+  border-radius: 10px;
+  padding: 0.75rem 0.95rem;
+  margin: 0.25rem 0 0.9rem;
+  font-weight: 600;
+  line-height: 1.45;
 }}
 .fl-caveat {{
   color: #E8A33D;
