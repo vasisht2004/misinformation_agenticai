@@ -69,7 +69,9 @@ def test_pattern_tiles_dedupe_and_hide_the_old_lines():
     hidden = warning_html({"verdict": "True", "warning": {"level": "High", "reasons": ["Uses urgency"]}})
     assert hidden == ""
     card = verdict_html({"verdict": "False", "claim": "A claim", "priority": "Medium", "confidence": 0.8})
+    # The old "Medium priority" wording is gone; the card uses the labelled form.
     assert "Medium priority" not in card
+    assert "Priority: Medium" in card
     assert "fl-claim" in card
 
 

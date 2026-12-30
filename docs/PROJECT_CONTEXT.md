@@ -102,7 +102,7 @@ misinformation_agenticai/
 ├── DATA.md                   parquet manifest and checksums
 ├── requirements.txt          pinned Python dependencies
 ├── pytest.ini                pythonpath and "not live" by default
-├── .env.example              GEMINI_API_KEY, GEMINI_MODEL, TAVILY_API_KEY
+├── .env.example              GEMINI_API_KEY, GEMINI_MODEL, TAVILY_API_KEY, GOOGLE_VISION_API_KEY
 ├── .gitignore                .venv, data/, .env, caches, logs
 ├── .cursorignore             .env
 ├── .cursor/rules/project.mdc always-on rules for this repo
@@ -369,7 +369,7 @@ None of these edit `config.py`. Tuning runs print a winner and leave it out of t
 | `DATA.md` | Source path, copy date, row counts, byte sizes, and SHA-256 of the two parquets. Notes that every embedding `article_id` is in the classified file, and that `prompt_v4a.txt` is in git. |
 | `requirements.txt` | Pinned stack. The pieces the pipeline actually depends on: `langgraph` and `langgraph-checkpoint-sqlite` (the graph and the pause), `langchain-google-genai` (Gemini), `pydantic` (every model output), `sentence-transformers` and `torch` (BGE-M3), `faiss-cpu` (parity only), `rank-bm25`, `numpy`, `pandas`, `pyarrow`, `tavily-python`, `trafilatura`, `htmldate`, `beautifulsoup` via trafilatura's stack, `datasketch` (MinHash), `langdetect`, `Pillow`, `imagehash`, `pytesseract`, `pypdf`, `streamlit`, `pytest`, `python-dotenv`. |
 | `pytest.ini` | `pythonpath = .` and skip `live` tests unless asked. |
-| `.env.example` | Three empty keys: `GEMINI_API_KEY`, `GEMINI_MODEL`, `TAVILY_API_KEY`. Copy to `.env`. Never commit `.env`. |
+| `.env.example` | Four empty keys: `GEMINI_API_KEY`, `GEMINI_MODEL`, `TAVILY_API_KEY`, `GOOGLE_VISION_API_KEY`. Copy to `.env`. Never commit `.env`. |
 | `.gitignore` | `.venv/`, `data/`, `.env`, `__pycache__/`, `*.pyc`, `.DS_Store`, `*.log`. |
 | `.cursorignore` | `.env`, so the editor index does not pick up the key. |
 | `.cursor/rules/project.mdc` | Always applied. Points at `ARCHITECTURE.md`, states the Unverifiable rule, and locks the engineering rules below. |
@@ -403,7 +403,7 @@ pip install -r requirements.txt
 shasum -a 256 data/raw/classified_v2.parquet data/raw/bge_m3_primary_claim.parquet
 python -c "from misinfo_agent.memory import build_memory; build_memory()"
 python scripts/build_source_tiers.py   # optional; the checker warns once if the file is missing
-cp .env.example .env                   # then fill the three keys
+cp .env.example .env                   # then fill the four keys
 pytest                                 # offline
 pytest -m live                         # spends API credit
 python scripts/run.py --text "..."     # one claim, prints the card
